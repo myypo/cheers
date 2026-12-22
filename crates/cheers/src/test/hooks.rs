@@ -240,7 +240,7 @@ pub(crate) async fn capture_track(endpoint: Arc<str>, req: Request, next: Next) 
             "a track batch posted to {endpoint} did not parse ({err}): {}",
             String::from_utf8_lossy(&bytes)
         )),
-        // The runtime resends a batch the app failed, so it is recorded once one attempt succeeds.
+        // The runtime may resend a batch the app failed, so it is recorded once one attempt succeeds.
         Ok(_) if !status.is_success() => hooks.track_problem(format!(
             "the app answered {status} to a track batch posted to {endpoint}"
         )),

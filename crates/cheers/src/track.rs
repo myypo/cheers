@@ -13,6 +13,14 @@ use crate::{prelude::*, render::push_json_source_to_html_attribute};
 /// Mount a matching Axum route yourself and deserialize incoming payloads with
 /// [`Batch`]. Pass this config to [`crate::router::new`].
 ///
+/// The page resends a batch when it cannot reach the route or is answered with a `5xx`, `408`,
+/// `425` or `429`, waiting longer each time and at least as long as a `Retry-After` header asks
+/// for. It gives up on a batch after ten such answers. A batch of several items answered with
+/// `400`, `413` or `422` is resent in halves, so that only the items the route cannot take are
+/// lost, and any other error drops the batch.
+///
+/// Items may arrive out of order, and again when the response to a batch was lost.
+///
 /// # Example
 ///
 /// ```ignore
