@@ -1,132 +1,74 @@
-use async_compression::tokio::write::{BrotliEncoder, GzipEncoder, ZstdEncoder};
 use axum::{
-    body::{Body, BodyDataStream},
-    http::{HeaderValue, Request, header},
-    middleware::Next,
+    Router,
+    body::{Body, HttpBody as _},
+    http::{Extensions, HeaderMap, StatusCode, Version, header},
+    middleware::map_response,
+    response::Response,
 };
-use futures::StreamExt;
-use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use futures::{StreamExt as _, stream};
+use tower_http::compression::{CompressionLayer, Predicate, predicate::SizeAbove};
 
-enum Encoding {
-    Br,
-    Zstd,
-    Gzip,
+/// Compresses the responses the client accepts compressed.
+///
+/// A chunk of a streamed body, such as an event or the first part of an `@async` page, is sent
+/// before the body is polled for the next one, which may take long or fail. The encoder and the
+/// connection each hold on to what they have for as long as the body they read is ready, so both
+/// are given a body that is pending between chunks.
+pub fn compress<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    router
+        .layer(map_response(pace_streamed_body))
+        .layer(
+            CompressionLayer::new().compress_when(SizeAbove::default().and(has_compressible_type)),
+        )
+        .layer(map_response(pace_encoded_body))
 }
 
-impl Encoding {
-    fn from_req(req: &Request<Body>) -> Option<Encoding> {
-        let accept_encoding = req
-            .headers()
-            .get(header::ACCEPT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
+/// Marks a response whose body [`pace_streamed_body`] paced.
+#[derive(Clone)]
+struct Paced;
 
-        if accept_encoding.contains("br") {
-            Some(Self::Br)
-        } else if accept_encoding.contains("zstd") {
-            Some(Self::Zstd)
-        } else if accept_encoding.contains("gzip") {
-            Some(Self::Gzip)
-        } else {
-            None
-        }
+async fn pace_streamed_body(mut response: Response) -> Response {
+    let buffered = response.body().size_hint().exact().is_some();
+    if buffered || !is_compressible(response.headers()) {
+        return response;
     }
 
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Br => "br",
-            Self::Zstd => "zstd",
-            Self::Gzip => "gzip",
-        }
-    }
+    response.extensions_mut().insert(Paced);
+    response.map(pace)
+}
 
-    fn compress(&self, body: BodyDataStream, writer: DuplexStream) {
-        async fn with_encoder<W: AsyncWrite + Unpin>(mut stream: BodyDataStream, mut encoder: W) {
-            while let Some(Ok(chunk)) = stream.next().await {
-                if encoder.write_all(&chunk).await.is_err() {
-                    return;
-                }
-                // TODO: there is definitely a reason not to flush every write
-                // but I can't come up with any case why we wouldn't
-                // with the content types we are compressing
-                if encoder.flush().await.is_err() {
-                    return;
-                }
-            }
-            let _ = encoder.shutdown().await;
-        }
-
-        match &self {
-            Self::Br => {
-                tokio::spawn(with_encoder(
-                    body,
-                    // The default compression level in async_compression is 11 which is too much
-                    // everyone e.g. Cloudflare uses 4 by default
-                    BrotliEncoder::with_quality(writer, async_compression::Level::Precise(4)),
-                ));
-            }
-            Self::Zstd => {
-                tokio::spawn(with_encoder(body, ZstdEncoder::new(writer)));
-            }
-            Self::Gzip => {
-                tokio::spawn(with_encoder(body, GzipEncoder::new(writer)));
-            }
-        }
+async fn pace_encoded_body(mut response: Response) -> Response {
+    match response.extensions_mut().remove::<Paced>() {
+        Some(Paced) => response.map(pace),
+        None => response,
     }
 }
 
-pub async fn compression_middleware(req: Request<Body>, next: Next) -> axum::response::Response {
-    let encoding = Encoding::from_req(&req);
-
-    let res = next.run(req).await;
-
-    let Some(encoding) = encoding else {
-        return res;
-    };
-
-    if !should_compress(&res) {
-        return res;
-    }
-
-    let (mut parts, body) = res.into_parts();
-    let stream = body.into_data_stream();
-
-    // TODO: have no idea whether the max_buf_size argument matters
-    // considering that we are flushing after every write
-    let (writer, reader) = tokio::io::duplex(16 * 1024);
-
-    encoding.compress(stream, writer);
-
-    parts.headers.insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static(encoding.as_str()),
-    );
-    append_vary_accept_encoding(&mut parts.headers);
-    parts.headers.remove(header::CONTENT_LENGTH);
-
-    axum::response::Response::from_parts(
-        parts,
-        Body::from_stream(tokio_util::io::ReaderStream::new(reader)),
-    )
+fn pace(body: Body) -> Body {
+    let chunks = stream::unfold(body.into_data_stream(), |mut chunks| async {
+        tokio::task::yield_now().await;
+        chunks.next().await.map(|chunk| (chunk, chunks))
+    });
+    // tower-http polls a body that has ended for its trailers.
+    Body::from_stream(chunks.fuse())
 }
 
-fn should_compress(res: &axum::response::Response) -> bool {
-    let headers = res.headers();
+fn has_compressible_type(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions) -> bool {
+    is_compressible(headers)
+}
 
-    if headers.contains_key(header::CONTENT_ENCODING) {
-        return false;
-    }
-
-    let content_type = headers
+fn is_compressible(headers: &HeaderMap) -> bool {
+    let mime_type = headers
         .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim();
 
-    let Some(mime_type) = content_type.split(';').next() else {
-        return false;
-    };
-
-    mime_type.trim().starts_with("text/")
+    mime_type.starts_with("text/")
         || matches!(
             mime_type,
             "application/javascript"
@@ -147,151 +89,353 @@ fn should_compress(res: &axum::response::Response) -> bool {
         )
 }
 
-fn append_vary_accept_encoding(headers: &mut axum::http::HeaderMap) {
-    let already_varies = headers
-        .get_all(header::VARY)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|value| value == "*" || value.eq_ignore_ascii_case("accept-encoding"));
-
-    if !already_varies {
-        headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
+    use std::{convert::Infallible, io, sync::Arc, time::Duration};
 
+    use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZstdDecoder};
     use axum::{
-        Router,
-        body::{Body, Bytes, to_bytes},
-        http::{HeaderMap, Request},
+        body::{BodyDataStream, Bytes},
+        http::Request,
+        response::IntoResponse,
         routing::get,
     };
-    use tower::ServiceExt;
+    use tokio::{
+        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+        sync::Semaphore,
+    };
+    use tower::ServiceExt as _;
 
     use super::*;
+    use crate::prelude::*;
 
-    #[tokio::test]
-    async fn security_repro_compressed_responses_vary_on_accept_encoding() {
-        let app = Router::new()
-            .route(
-                "/",
-                get(async || ([(header::CONTENT_TYPE, "text/plain")], "hello")),
-            )
-            .layer(axum::middleware::from_fn(compression_middleware));
+    const ENCODINGS: [&str; 3] = ["gzip", "br", "zstd"];
+    const GZIP_HEADER_LEN: usize = 10;
+    const PAGE: &str = "<p>A page long enough to be worth compressing</p>";
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::ACCEPT_ENCODING, "gzip")
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
-            .await
-            .expect("router should respond");
+    async fn respond<R>(
+        accept_encoding: &str,
+        response: impl Fn() -> R + Clone + Send + Sync + 'static,
+    ) -> Response
+    where
+        R: IntoResponse + 'static,
+    {
+        let app = compress(Router::new().route("/", get(async move || response())));
+        request(app, accept_encoding).await
+    }
 
-        assert_eq!(
-            response
-                .headers()
-                .get(header::CONTENT_ENCODING)
-                .and_then(|value| value.to_str().ok()),
-            Some("gzip")
-        );
+    async fn request(app: Router, accept_encoding: &str) -> Response {
+        app.oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::ACCEPT_ENCODING, accept_encoding)
+                .body(Body::empty())
+                .expect("request should build"),
+        )
+        .await
+        .expect("router should respond")
+    }
 
-        let vary = response
+    fn encoding(response: &Response) -> Option<&str> {
+        response
             .headers()
-            .get(header::VARY)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default();
-        assert!(
-            vary.split(',')
-                .any(|value| value.trim().eq_ignore_ascii_case("accept-encoding")),
-            "compressed responses must set `Vary: Accept-Encoding`; got {vary:?}"
-        );
+            .get(header::CONTENT_ENCODING)
+            .map(|value| value.to_str().expect("encoding should be ASCII"))
+    }
+
+    /// Decodes as much as possible of a body that may not be complete yet.
+    async fn decode(encoding: &str, received: &[u8]) -> String {
+        let mut decoder: Box<dyn AsyncRead + Unpin + Send + '_> = match encoding {
+            "gzip" => Box::new(GzipDecoder::new(received)),
+            "br" => Box::new(BrotliDecoder::new(received)),
+            "zstd" => Box::new(ZstdDecoder::new(received)),
+            _ => panic!("unexpected encoding: {encoding}"),
+        };
+        let mut decoded = Vec::new();
+        while let Ok(1..) = decoder.read_buf(&mut decoded).await {}
+        String::from_utf8(decoded).expect("the body should be UTF-8")
+    }
+
+    async fn receive_until(
+        want: &str,
+        encoding: &str,
+        chunks: &mut BodyDataStream,
+        received: &mut Vec<u8>,
+    ) {
+        while !decode(encoding, received).await.contains(want) {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), chunks.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{encoding}: {want:?} should be sent while the body is pending, got {} bytes",
+                        received.len()
+                    )
+                })
+                .expect("the body should still be open")
+                .expect("the body should not fail");
+            received.extend_from_slice(&chunk);
+        }
     }
 
     #[tokio::test]
-    async fn origin_compression_handles_no_transform_streams() {
-        let app = Router::new()
-            .route(
-                "/",
-                get(async || {
-                    let stream = futures::stream::iter([
-                        Ok::<_, Infallible>(Bytes::from_static(b"<p>Loading</p>")),
-                        Ok::<_, Infallible>(Bytes::from_static(b"<p>Loaded</p>")),
-                    ]);
+    async fn picks_the_encoding_the_client_prefers() {
+        for (accept_encoding, want) in [
+            ("gzip", Some("gzip")),
+            ("br;q=0, gzip", Some("gzip")),
+            ("gzip;q=1.0, br;q=0.1", Some("gzip")),
+            ("br", Some("br")),
+            ("identity", None),
+            ("", None),
+        ] {
+            let response = respond(accept_encoding, || {
+                ([(header::CONTENT_TYPE, "text/html")], PAGE)
+            })
+            .await;
 
+            assert_eq!(encoding(&response), want, "{accept_encoding:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn compressible_responses_vary_on_accept_encoding() {
+        for accept_encoding in ["gzip", "identity"] {
+            let response = respond(accept_encoding, || {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html"),
+                        (header::VARY, "Origin"),
+                    ],
+                    PAGE,
+                )
+            })
+            .await;
+
+            let vary: Vec<_> = response.headers().get_all(header::VARY).iter().collect();
+            assert_eq!(vary, ["Origin", "accept-encoding"], "{accept_encoding:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn leaves_partial_and_incompressible_responses_alone() {
+        let partial = respond("gzip", || {
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, "text/plain"),
+                    (header::CONTENT_RANGE, "bytes 0-48/100"),
+                ],
+                PAGE,
+            )
+        })
+        .await;
+        assert_eq!(encoding(&partial), None);
+
+        let image = respond("gzip", || ([(header::CONTENT_TYPE, "image/png")], PAGE)).await;
+        assert_eq!(encoding(&image), None);
+    }
+
+    #[tokio::test]
+    async fn compresses_no_transform_responses() {
+        let response = respond("gzip", || {
+            (
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=UTF-8"),
+                    (header::CACHE_CONTROL, "no-transform"),
+                ],
+                PAGE,
+            )
+        })
+        .await;
+
+        assert_eq!(encoding(&response), Some("gzip"));
+    }
+
+    #[tokio::test]
+    async fn a_body_that_fails_does_not_end_as_a_complete_response() {
+        let response = respond("gzip", || {
+            let body = stream::iter([
+                Ok(Bytes::from_static(PAGE.as_bytes())),
+                Err(io::Error::other("connection to the database lost")),
+            ]);
+            (
+                [(header::CONTENT_TYPE, "text/html")],
+                Body::from_stream(body),
+            )
+        })
+        .await;
+
+        assert_eq!(encoding(&response), Some("gzip"));
+        let mut chunks = response.into_body().into_data_stream();
+        let mut received = 0;
+        let error = loop {
+            match chunks
+                .next()
+                .await
+                .expect("the body should end in an error")
+            {
+                Ok(chunk) => received += chunk.len(),
+                Err(error) => break error,
+            }
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("connection to the database lost")
+        );
+        assert!(
+            received > GZIP_HEADER_LEN,
+            "the chunk before the error should be sent"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunks_reach_the_client_before_the_body_blocks() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let (received_tx, received_rx) = std::sync::mpsc::channel::<()>();
+        let received_rx = std::sync::Arc::new(std::sync::Mutex::new(received_rx));
+        let page = get(async move || {
+            let first = stream::iter([Ok::<_, io::Error>(Bytes::from_static(PAGE.as_bytes()))]);
+            let blocking = stream::once(async move {
+                received_rx
+                    .lock()
+                    .expect("lock should not be poisoned")
+                    .recv_timeout(Duration::from_secs(5))
+                    .map(|()| Bytes::from_static(b"received"))
+                    .map_err(io::Error::other)
+            });
+            (
+                [(header::CONTENT_TYPE, "text/html")],
+                Body::from_stream(first.chain(blocking)),
+            )
+        });
+        let app = compress(Router::new().route("/", page));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        for accept_encoding in ["identity", "gzip", "br", "zstd"] {
+            let mut client = tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("client should connect");
+            let request = format!(
+                "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {accept_encoding}\r\nConnection: close\r\n\r\n"
+            );
+            client
+                .write_all(request.as_bytes())
+                .await
+                .expect("request should be sent");
+
+            let mut response = Vec::new();
+            loop {
+                let read = client
+                    .read_buf(&mut response)
+                    .await
+                    .expect("response should be readable");
+                assert_ne!(read, 0, "{accept_encoding}: the response ended early");
+                let body = response
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map_or(0, |headers| response.len() - headers - 4);
+                // More than the gzip header with its chunk framing.
+                if body > 2 * GZIP_HEADER_LEN {
+                    break;
+                }
+            }
+            received_tx.send(()).expect("the body should be waiting");
+            client
+                .read_to_end(&mut response)
+                .await
+                .expect("response should be readable");
+            assert!(
+                response.ends_with(b"0\r\n\r\n"),
+                "{accept_encoding}: the first chunk arrived only after the body stopped blocking"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chunks_are_sent_before_the_body_ends() {
+        for content_type in ["text/html", "text/event-stream"] {
+            for accept_encoding in ENCODINGS {
+                let response = respond(accept_encoding, move || {
+                    let chunk = Ok::<_, Infallible>(Bytes::from_static(PAGE.as_bytes()));
+                    let body = stream::iter([chunk]).chain(stream::pending());
                     (
-                        [
-                            (header::CONTENT_TYPE, "text/html; charset=UTF-8"),
-                            (header::CACHE_CONTROL, "no-transform"),
-                        ],
-                        Body::from_stream(stream),
+                        [(header::CONTENT_TYPE, content_type)],
+                        Body::from_stream(body),
                     )
-                }),
-            )
-            .layer(axum::middleware::from_fn(compression_middleware));
+                })
+                .await;
+                assert_eq!(encoding(&response), Some(accept_encoding), "{content_type}");
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::ACCEPT_ENCODING, "gzip")
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
-            .await
-            .expect("router should respond");
-
-        assert_eq!(
-            response
-                .headers()
-                .get(header::CONTENT_ENCODING)
-                .and_then(|value| value.to_str().ok()),
-            Some("gzip")
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|value| value.to_str().ok()),
-            Some("no-transform")
-        );
-
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("compressed stream should be readable");
-        assert!(!body.is_empty());
+                let mut chunks = response.into_body().into_data_stream();
+                receive_until(PAGE, accept_encoding, &mut chunks, &mut Vec::new()).await;
+            }
+        }
     }
 
-    #[test]
-    fn append_vary_accept_encoding_preserves_existing_values() {
-        let mut headers = HeaderMap::new();
-        headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    #[tokio::test]
+    async fn async_blocks_are_sent_as_they_resolve() {
+        let first = Arc::new(Semaphore::new(0));
+        let second = Arc::new(Semaphore::new(0));
+        let page = {
+            let (first, second) = (first.clone(), second.clone());
+            get(async move || {
+                let resolve = async |gate: Arc<Semaphore>, data: &'static str| {
+                    gate.acquire()
+                        .await
+                        .expect("semaphore should be open")
+                        .forget();
+                    data
+                };
+                let first = resolve(first.clone(), "First data");
+                let second = resolve(second.clone(), "Second data");
+                html! {
+                    main {
+                        @async {
+                            @let data = first.await;
+                            p { (data) }
+                        } @else {
+                            p { "First fallback" }
+                        }
+                        @async {
+                            @let data = second.await;
+                            p { (data) }
+                        } @else {
+                            p { "Second fallback" }
+                        }
+                    }
+                }
+            })
+        };
+        let app = crate::router::new(
+            Router::new().route("/", page),
+            crate::router::Config::default(),
+        )
+        .expect("router should build");
 
-        append_vary_accept_encoding(&mut headers);
+        for accept_encoding in ENCODINGS {
+            let response = request(app.clone(), accept_encoding).await;
+            assert_eq!(encoding(&response), Some(accept_encoding));
 
-        let values = headers
-            .get_all(header::VARY)
-            .iter()
-            .map(|value| value.to_str().expect("vary value should be valid"))
-            .collect::<Vec<_>>();
-        assert_eq!(values, vec!["Origin", "Accept-Encoding"]);
-    }
-
-    #[test]
-    fn append_vary_accept_encoding_does_not_duplicate_existing_values() {
-        let mut headers = HeaderMap::new();
-        headers.append(header::VARY, HeaderValue::from_static("Origin"));
-        headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
-
-        append_vary_accept_encoding(&mut headers);
-
-        assert_eq!(headers.get_all(header::VARY).iter().count(), 2);
+            let mut chunks = response.into_body().into_data_stream();
+            let mut received = Vec::new();
+            receive_until(
+                "Second fallback",
+                accept_encoding,
+                &mut chunks,
+                &mut received,
+            )
+            .await;
+            first.add_permits(1);
+            receive_until("First data", accept_encoding, &mut chunks, &mut received).await;
+            second.add_permits(1);
+            receive_until("Second data", accept_encoding, &mut chunks, &mut received).await;
+        }
     }
 }

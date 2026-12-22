@@ -107,9 +107,7 @@ pub fn new<S: Clone + Send + Sync + 'static>(
     let router = router.layer(axum::middleware::from_fn(
         redirect_trailing_slash::redirect_trailing_slash,
     ));
-    let router = router.layer(axum::middleware::from_fn(
-        compression::compression_middleware,
-    ));
+    let router = compression::compress(router);
 
     Ok(router)
 }

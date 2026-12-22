@@ -11,15 +11,10 @@ fn main() -> Result<(), Error> {
     }
 
     let out_dir = std::env::var("OUT_DIR")
-        .context("read OUT_DIR env var to infer the datastar_loader.rs destination")?;
-    let dest_path = Path::new(&out_dir).join("datastar_loader.rs");
+        .context("read OUT_DIR env var to infer the datastar_modules.rs destination")?;
+    let dest_path = Path::new(&out_dir).join("datastar_modules.rs");
 
-    let mut code = String::new();
-    code.push_str("impl Loader {\n");
-    code.push_str("    fn load_datastar_file(&self, module_specifier: &::std::path::Path) -> ::swc_common::sync::Lrc<::swc_common::SourceFile> {\n");
-    code.push_str(
-        "        let content: &str = match module_specifier.to_string_lossy().as_ref() {\n",
-    );
+    let mut code = String::from("&[\n");
 
     println!("cargo:rerun-if-changed={}", vendor_dir.display());
 
@@ -50,24 +45,13 @@ fn main() -> Result<(), Error> {
 
         let absolute_path = path.to_string_lossy().replace('\\', "/");
         code.push_str(&format!(
-            "            \"{}\" => include_str!(\"{}\"),\n",
-            module_name, absolute_path
+            "    ({module_name:?}, include_str!({absolute_path:?})),\n"
         ));
     }
 
-    code.push_str(
-        "            _ => panic!(\"unknown datastar module: {:?}\", module_specifier),\n",
-    );
-    code.push_str("        };\n\n");
-    code.push_str("        self.cm.new_source_file(\n");
-    code.push_str("            ::swc_common::FileName::Custom(format!(\"datastar/{}\", module_specifier.to_string_lossy())).into(),\n");
-    code.push_str("            content.to_owned(),\n");
-    code.push_str("        )\n");
-    code.push_str("    }\n");
-    code.push_str("}\n");
+    code.push_str("]\n");
 
-    fs::write(&dest_path, &code)
-        .context("write file with datastar module resolution implementation")?;
+    fs::write(&dest_path, &code).context("write file listing the vendored datastar modules")?;
 
     Ok(())
 }

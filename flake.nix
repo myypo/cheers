@@ -16,6 +16,7 @@
         let
           supportedSystems = [
             "x86_64-linux"
+            "aarch64-darwin"
           ];
         in
         f:
@@ -23,11 +24,25 @@
           system:
           let
             overlays = [ ];
-            pkgs = import inputs.nixpkgs { inherit overlays system; };
+            pkgs = import inputs.nixpkgs {
+              inherit overlays system;
+              config.allowUnfreePredicate = pkg: inputs.nixpkgs.lib.getName pkg == "google-chrome";
+            };
             pre-commit-hooks = inputs.pre-commit-hooks.lib.${system}.run;
+            # Chromium's renderer crashes on a page with a text field when there are no fonts, so
+            # it doesn't rely on the host's. nixpkgs has no Chromium for macOS, which always has
+            # fonts; its Chrome is the same version as its ChromeDriver.
+            test-browser =
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                pkgs.lib.getExe pkgs.google-chrome
+              else
+                pkgs.writeShellScript "test-browser" ''
+                  export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts.minimal ]; }}
+                  exec ${pkgs.lib.getExe pkgs.chromium} "$@"
+                '';
           in
           f {
-            inherit pkgs pre-commit-hooks;
+            inherit pkgs pre-commit-hooks test-browser;
             inherit (inputs.self.checks.${system}) pre-commit-check;
           }
         );
@@ -37,6 +52,7 @@
         {
           pkgs,
           pre-commit-check,
+          test-browser,
           ...
         }:
         let
@@ -54,28 +70,31 @@
         {
           default = pkgs.mkShell {
             env = {
-              CHROME_BIN = "${pkgs.chromium}/bin/chromium";
+              CHROME_BIN = "${test-browser}";
               LD_LIBRARY_PATH = "${pkgs.lib.makeLibraryPath [ pkgs.openssl ]}";
             };
 
-            packages = with pkgs; [
-              openssl
-              pkg-config
+            packages =
+              with pkgs;
+              [
+                openssl
+                pkg-config
 
-              act
-              chromium
-              chromedriver
+                act
+                chromedriver
+                util-linux
 
-              cargo
-              rustc
-              cargo-deny
-              cargo-machete
-              cargo-nextest
-              rust-analyzer
-              dioxus-cli
+                cargo
+                rustc
+                cargo-deny
+                cargo-machete
+                cargo-nextest
+                rust-analyzer
+                dioxus-cli
 
-              cargo-cheers-dev
-            ];
+                cargo-cheers-dev
+              ]
+              ++ lib.optional stdenv.hostPlatform.isLinux chromium;
 
             inherit (pre-commit-check) shellHook;
             buildInputs = pre-commit-check.enabledPackages;
@@ -84,7 +103,12 @@
       );
 
       checks = forEachSupportedSystem (
-        { pkgs, pre-commit-hooks, ... }:
+        {
+          pkgs,
+          pre-commit-hooks,
+          test-browser,
+          ...
+        }:
         let
           cargo-cheers-dev = pkgs.writeShellApplication {
             name = "cargo-cheers";
@@ -117,7 +141,6 @@
               cargo
               cargo-nextest
               chromedriver
-              chromium
               clippy
               cmake
               coreutils
@@ -128,7 +151,10 @@
               util-linux
             ];
             text = ''
-              export CHROME_BIN=${pkgs.chromium}/bin/chromium
+              export CHROME_BIN=${test-browser}
+              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+                export LIBRARY_PATH=${pkgs.lib.getLib pkgs.libiconv}/lib
+              ''}
               exec "$@"
             '';
           };
@@ -329,7 +355,7 @@
                 clippy-workspace = {
                   enable = true;
                   name = "clippy";
-                  entry = "${rust-hook-env}/bin/rust-hook-env cargo clippy --offline --all-features --keep-going -- -D warnings";
+                  entry = "${rust-hook-env}/bin/rust-hook-env cargo clippy --offline --all-features --all-targets --keep-going -- -D warnings";
                   files = "\\.rs$";
                   pass_filenames = false;
                   raw.priority = 40;
@@ -339,6 +365,13 @@
                   raw.priority = 41;
                   name = "nextest";
                   entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run --workspace";
+                  pass_filenames = false;
+                };
+                nextest-all-features = {
+                  enable = true;
+                  raw.priority = 42;
+                  name = "nextest (--all-features)";
+                  entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run -p cheers -p cheers-ast -p cheers-macros --all-features";
                   pass_filenames = false;
                 };
                 readme-doctests = {

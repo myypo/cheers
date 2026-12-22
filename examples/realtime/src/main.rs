@@ -9,7 +9,7 @@ use cheers::{
     components::{CssBundle, Doctype, Scripts, SvgSpritePreload, SvgSymbol},
     prelude::*,
 };
-use rand::Rng;
+use rand::RngExt as _;
 use tokio::sync::broadcast::error::RecvError;
 
 #[derive(Clone)]
@@ -212,7 +212,7 @@ async fn main() {
 
         let update_ctx = ctx.clone();
         tokio::spawn(async move {
-            use rand::{SeedableRng, rngs::StdRng};
+            use rand::rngs::StdRng;
 
             let stock_ids = [
                 "IRONFIST",
@@ -221,14 +221,14 @@ async fn main() {
                 "GEMBEARD",
                 "MOUNTAINHEART",
             ];
-            let mut rng = StdRng::from_entropy();
+            let mut rng: StdRng = rand::make_rng();
 
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
 
-                let stock_id = stock_ids[rng.gen_range(0..stock_ids.len())];
+                let stock_id = stock_ids[rng.random_range(0..stock_ids.len())];
                 let change: i64 = loop {
-                    let c = rng.gen_range(-10..=10);
+                    let c = rng.random_range(-10..=10);
                     if c != 0 {
                         break c;
                     }

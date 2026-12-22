@@ -1,5 +1,5 @@
 #[cfg(debug_assertions)]
-use std::path::{Component, PathBuf};
+use std::path::{Path, PathBuf};
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
@@ -138,7 +138,7 @@ where
 
     let datastar_modules = datastar_modules(track)?;
 
-    let js_path = make_js_path(RUNTIME_ENTRY_MODULE, &datastar_modules);
+    let js_path = make_js_path(&datastar_modules);
     let bundle = bundle::bundle(
         RUNTIME_ENTRY_MODULE,
         datastar_modules,
@@ -399,22 +399,29 @@ fn make_css_bundle_path(
     format!("/assets/{hash}.css")
 }
 
-fn make_js_path(entry_specifier: &str, modules: &[bundle::VirtualModule]) -> String {
+fn make_js_path(modules: &[bundle::VirtualModule]) -> String {
     if cfg!(debug_assertions) {
         "/assets/datastar.js".to_owned()
     } else {
-        let mut hasher = DefaultHasher::new();
-        entry_specifier.hash(&mut hasher);
-        for module in modules {
-            module.specifier.hash(&mut hasher);
-            module.content.hash(&mut hasher);
-        }
-        use base64::Engine;
-        let hash =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes());
-
+        let hash = runtime_hash(modules, bundle::DATASTAR_MODULES);
         format!("/assets/{hash}.js")
     }
+}
+
+/// Identifies the runtime bundle by everything it is built from: browsers cache its URL as
+/// immutable. The output isn't hashed because every instance of an app has to agree on the URL,
+/// and the bundler doesn't promise the same output on each run.
+fn runtime_hash(modules: &[bundle::VirtualModule], datastar_modules: &[(&str, &str)]) -> String {
+    let mut hasher = DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    for module in modules {
+        module.specifier.hash(&mut hasher);
+        module.content.hash(&mut hasher);
+    }
+    datastar_modules.hash(&mut hasher);
+
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes())
 }
 
 fn make_js_bundle_path(
@@ -470,33 +477,38 @@ fn make_svg_path(contents: &str) -> String {
 
 pub struct SvgSpriteBundler;
 
+/// Finds an asset named relative to the source file that includes it.
+///
+/// `file!()` is relative to the directory Cargo ran rustc in: the workspace root, in which case it
+/// starts with the package's path in the workspace, or the package itself when it is outside the
+/// workspace. A package directory named like one of its own, such as `src`, fits both, so the
+/// asset decides. The source file can't: it may have been renamed since the build.
 #[cfg(debug_assertions)]
 fn registered_asset_file_path(location: AssetSourceLocation, asset_file: &str) -> PathBuf {
-    let manifest_dir = PathBuf::from(location.manifest_dir);
-    let mut file_path = PathBuf::from(location.file);
-    file_path.pop();
+    let manifest_dir = Path::new(location.manifest_dir);
+    let source_file = Path::new(location.file);
 
-    let manifest_components: Vec<_> = manifest_dir
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name.to_owned()),
-            _ => None,
+    let mut candidates: Vec<_> = manifest_dir
+        .ancestors()
+        .filter(|root| {
+            manifest_dir
+                .strip_prefix(root)
+                .is_ok_and(|package| source_file.starts_with(package))
         })
+        .map(|root| root.join(source_file).with_file_name(asset_file))
         .collect();
+    let workspace_candidate = candidates
+        .pop()
+        .unwrap_or_else(|| manifest_dir.join(source_file).with_file_name(asset_file));
 
-    let mut filtered_path = PathBuf::new();
-    for component in file_path.components() {
-        match component {
-            Component::Normal(name) => {
-                if !manifest_components.iter().any(|mc| mc == name) {
-                    filtered_path.push(name);
-                }
-            }
-            _ => filtered_path.push(component.as_os_str()),
-        }
+    if workspace_candidate.is_file() {
+        return workspace_candidate;
     }
-
-    manifest_dir.join(filtered_path).join(asset_file)
+    candidates
+        .into_iter()
+        .rev()
+        .find(|path| path.is_file())
+        .unwrap_or(workspace_candidate)
 }
 
 impl SvgSpriteBundler {
@@ -963,6 +975,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn runtime_hash_covers_vendored_datastar_modules() {
+        let modules = test_js_modules();
+        let hash = runtime_hash(&modules, &[("engine/engine", "export const a = 1")]);
+
+        assert_eq!(
+            hash,
+            runtime_hash(&modules, &[("engine/engine", "export const a = 1")])
+        );
+        assert_ne!(
+            hash,
+            runtime_hash(&modules, &[("engine/engine", "export const a = 2")])
+        );
+        assert_ne!(
+            hash,
+            runtime_hash(&[], &[("engine/engine", "export const a = 1")])
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn finds_assets_next_to_the_source_file() {
+        use assert_fs::prelude::*;
+
+        for (manifest_dir, file, asset_file, assets, want) in [
+            // A package outside a workspace, below a directory that is also called `src`.
+            (
+                "src/app",
+                "src/main.rs",
+                "main.css",
+                &["src/app/src/main.css"][..],
+                "src/app/src/main.css",
+            ),
+            // A package directory that is itself called `src`.
+            (
+                "src",
+                "src/main.rs",
+                "main.css",
+                &["src/src/main.css"],
+                "src/src/main.css",
+            ),
+            // A module named after its package.
+            (
+                "shop",
+                "src/shop/page.rs",
+                "./page.css",
+                &["shop/src/shop/page.css"],
+                "shop/src/shop/page.css",
+            ),
+            // A workspace member.
+            (
+                "ws/crates/web",
+                "crates/web/src/page.rs",
+                "../styles/page.css",
+                &["ws/crates/web/src/page.rs", "ws/crates/web/styles/page.css"],
+                "ws/crates/web/src/../styles/page.css",
+            ),
+            // A workspace member containing a directory that repeats its path.
+            (
+                "ws/app",
+                "app/src/main.rs",
+                "main.css",
+                &["ws/app/src/main.css", "ws/app/app/src/main.css"],
+                "ws/app/src/main.css",
+            ),
+            // A missing asset is reported where it belongs.
+            (
+                "ws/crates/web",
+                "crates/web/src/page.rs",
+                "page.css",
+                &[],
+                "ws/crates/web/src/page.css",
+            ),
+        ] {
+            let root = assert_fs::TempDir::new().expect("temp dir should be created");
+            for asset in assets {
+                root.child(asset).touch().expect("asset should be created");
+            }
+
+            let got = registered_asset_file_path(
+                AssetSourceLocation {
+                    manifest_dir: root
+                        .child(manifest_dir)
+                        .to_str()
+                        .expect("temp path should be UTF-8")
+                        .to_owned()
+                        .leak(),
+                    file,
+                    line: 1,
+                    column: 1,
+                },
+                asset_file,
+            );
+
+            assert_eq!(got, root.child(want).path(), "{manifest_dir} {file}");
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn uses_hashed_css_bundle_urls_and_hardcoded_runtime_url_for_dev_builds() {
@@ -986,7 +1096,7 @@ mod tests {
         assert_ne!(got, other_file);
 
         let want = "/assets/datastar.js";
-        let got = make_js_path(RUNTIME_ENTRY_MODULE, &test_js_modules());
+        let got = make_js_path(&test_js_modules());
         assert_eq!(got, want);
     }
 
@@ -1011,7 +1121,7 @@ mod tests {
         let changed_contents = make_css_bundle_path(location, "main.css", "body { color: red; }");
         assert_ne!(got, changed_contents);
 
-        let got = make_js_path(RUNTIME_ENTRY_MODULE, &test_js_modules());
+        let got = make_js_path(&test_js_modules());
         assert!(got.starts_with("/assets/"));
         assert!(got.ends_with(".js"));
         assert_ne!(got, "/assets/datastar.js");

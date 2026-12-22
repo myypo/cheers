@@ -242,9 +242,15 @@ mod tests {
     #[test]
     fn adjacent_static_parts_are_pushed_as_one_literal() {
         let expanded = expand(quote! { div class="a" { "b" } });
+        // The source hint that `pi-extension` adds after the tag name is not static.
+        let tag = if cfg!(feature = "pi-extension") {
+            ""
+        } else {
+            "<div"
+        };
 
         assert!(
-            expanded.contains(r#"push_str ("<div class=\"a\">b</div>")"#),
+            expanded.contains(&format!(r#"push_str ("{tag} class=\"a\">b</div>")"#)),
             "{expanded}"
         );
     }

@@ -9,7 +9,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 
@@ -72,21 +72,43 @@ struct CheersIterateMetadata {
 type CheersIterateMetadataResult = Result<Option<CheersIterateMetadata>, CheersIterateError>;
 type SourceHintSecretResult = Result<Option<String>, CheersIterateError>;
 
-/// Resolve the browser-iteration helper script URL from Pi's per-project runtime metadata.
-pub(crate) fn cheers_iterate_script_src() -> Result<Option<String>, CheersIterateError> {
-    if let Some(path) = env::var_os("CHEERS_ITERATE_METADATA").filter(|value| !value.is_empty()) {
-        return cheers_iterate_script_src_from_path(path);
-    }
-
-    cheers_iterate_script_src_from_runtime_metadata()
+/// Where the Pi `/cheers:iterate` extension leaves its metadata.
+pub(crate) enum MetadataLocation {
+    /// A metadata file, used whichever project it is for.
+    File(PathBuf),
+    /// A directory of metadata files, of which the newest one for the current project is used.
+    Directory(PathBuf),
 }
 
-/// Resolve the metadata directory used by the Pi `/cheers:iterate` extension.
-///
-/// Set `CHEERS_ITERATE_METADATA` to override scanning this directory in non-standard environments
-/// such as containers, separate users, or apps launched from a different project root.
-fn cheers_iterate_metadata_dir() -> PathBuf {
-    cheers_iterate_runtime_dir().join("cheers").join("iterate")
+impl MetadataLocation {
+    /// The file `CHEERS_ITERATE_METADATA` names, for non-standard environments such as containers,
+    /// separate users, or apps launched from a different project root, or else the directory in the
+    /// user's runtime directory.
+    pub(crate) fn from_env() -> Self {
+        env::var_os("CHEERS_ITERATE_METADATA")
+            .filter(|value| !value.is_empty())
+            .map_or_else(
+                || Self::Directory(cheers_iterate_runtime_dir().join("cheers").join("iterate")),
+                |path| Self::File(path.into()),
+            )
+    }
+
+    fn read(&self) -> CheersIterateMetadataResult {
+        match self {
+            Self::File(path) => cheers_iterate_metadata_from_path(path),
+            Self::Directory(dir) => cheers_iterate_metadata_from_dir(dir),
+        }
+    }
+}
+
+/// Resolve the browser-iteration helper script URL from Pi's metadata.
+pub(crate) fn cheers_iterate_script_src(
+    location: &MetadataLocation,
+) -> Result<Option<String>, CheersIterateError> {
+    location
+        .read()?
+        .map(|metadata| cheers_iterate_script_src_from_metadata(&metadata))
+        .transpose()
 }
 
 fn cheers_iterate_metadata_from_path(
@@ -107,17 +129,6 @@ fn cheers_iterate_metadata_from_json(
     serde_json::from_str(json).map_err(Into::into)
 }
 
-/// Resolve the browser-iteration helper script URL from a metadata file path.
-fn cheers_iterate_script_src_from_path(
-    metadata_path: impl AsRef<Path>,
-) -> Result<Option<String>, CheersIterateError> {
-    let Some(metadata) = cheers_iterate_metadata_from_path(metadata_path)? else {
-        return Ok(None);
-    };
-
-    Ok(Some(cheers_iterate_script_src_from_metadata(&metadata)?))
-}
-
 /// Resolve the browser-iteration helper script URL from metadata JSON.
 #[cfg(test)]
 fn cheers_iterate_script_src_from_json(json: &str) -> Result<Option<String>, CheersIterateError> {
@@ -125,22 +136,11 @@ fn cheers_iterate_script_src_from_json(json: &str) -> Result<Option<String>, Che
     Ok(Some(cheers_iterate_script_src_from_metadata(&metadata)?))
 }
 
-fn cheers_iterate_source_hint_secret() -> SourceHintSecretResult {
-    if let Some(path) = env::var_os("CHEERS_ITERATE_METADATA").filter(|value| !value.is_empty()) {
-        return cheers_iterate_source_hint_secret_from_path(path);
+fn cheers_iterate_source_hint_secret(location: &MetadataLocation) -> SourceHintSecretResult {
+    match location.read()? {
+        Some(metadata) => cheers_iterate_source_hint_secret_from_metadata(&metadata),
+        None => Ok(None),
     }
-
-    cheers_iterate_source_hint_secret_from_runtime_metadata()
-}
-
-fn cheers_iterate_source_hint_secret_from_path(
-    metadata_path: impl AsRef<Path>,
-) -> SourceHintSecretResult {
-    let Some(metadata) = cheers_iterate_metadata_from_path(metadata_path)? else {
-        return Ok(None);
-    };
-
-    cheers_iterate_source_hint_secret_from_metadata(&metadata)
 }
 
 #[cfg(test)]
@@ -200,9 +200,8 @@ fn is_url_safe_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'-'))
 }
 
-fn cheers_iterate_metadata_from_runtime_metadata() -> CheersIterateMetadataResult {
+fn cheers_iterate_metadata_from_dir(metadata_dir: &Path) -> CheersIterateMetadataResult {
     let project_root = cheers_iterate_current_project_root()?;
-    let metadata_dir = cheers_iterate_metadata_dir();
     let entries = match fs::read_dir(metadata_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -251,22 +250,6 @@ fn cheers_iterate_metadata_from_runtime_metadata() -> CheersIterateMetadataResul
     };
 
     Ok(Some(metadata))
-}
-
-fn cheers_iterate_script_src_from_runtime_metadata() -> Result<Option<String>, CheersIterateError> {
-    let Some(metadata) = cheers_iterate_metadata_from_runtime_metadata()? else {
-        return Ok(None);
-    };
-
-    Ok(Some(cheers_iterate_script_src_from_metadata(&metadata)?))
-}
-
-fn cheers_iterate_source_hint_secret_from_runtime_metadata() -> SourceHintSecretResult {
-    let Some(metadata) = cheers_iterate_metadata_from_runtime_metadata()? else {
-        return Ok(None);
-    };
-
-    cheers_iterate_source_hint_secret_from_metadata(&metadata)
 }
 
 fn cheers_iterate_runtime_dir() -> PathBuf {
@@ -334,7 +317,9 @@ fn source_hint_secret() -> Option<String> {
         return cache.secret.clone();
     }
 
-    let secret = cheers_iterate_source_hint_secret().ok().flatten();
+    let secret = cheers_iterate_source_hint_secret(&MetadataLocation::from_env())
+        .ok()
+        .flatten();
     cache.checked_at = Some(Instant::now());
     cache.secret.clone_from(&secret);
     secret
@@ -374,7 +359,7 @@ pub(crate) fn push_element_source_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{components::Scripts, prelude::*};
+    use crate::{components::render_cheers_iterate_script_to, prelude::*};
 
     #[derive(Cheers)]
     struct SourceHintProbe;
@@ -412,7 +397,7 @@ mod tests {
         )
         .expect("write metadata");
 
-        let result = cheers_iterate_script_src_from_path(&path);
+        let result = cheers_iterate_script_src(&MetadataLocation::File(path.clone()));
         fs::remove_file(&path).expect("remove metadata");
 
         assert_eq!(
@@ -483,17 +468,16 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn scripts_render_iterate_helper_when_metadata_file_exists() {
-        let metadata_dir = cheers_iterate_metadata_dir();
-        fs::create_dir_all(&metadata_dir).expect("create metadata directory");
-        let path = metadata_dir.join(format!(
-            "cheers-iterate-test-{}-{}.json",
+    fn iterate_script_renders_when_metadata_file_exists() {
+        let metadata_dir = env::temp_dir().join(format!(
+            "cheers-iterate-test-{}-{}",
             std::process::id(),
             line!()
         ));
+        fs::create_dir_all(&metadata_dir).expect("create metadata directory");
         let project_root = cheers_iterate_current_project_root().expect("current project root");
         fs::write(
-            &path,
+            metadata_dir.join("metadata.json"),
             format!(
                 r#"{{"version":1,"origin":"http://127.0.0.1:49154","token":"script-token","projectRoot":{}}}"#,
                 serde_json::to_string(&project_root).expect("serialize project root")
@@ -501,8 +485,13 @@ mod tests {
         )
         .expect("write metadata");
 
-        let rendered = Scripts.render().into_inner();
-        fs::remove_file(&path).expect("remove metadata");
+        let mut buffer = Buffer::new();
+        render_cheers_iterate_script_to(
+            &mut buffer,
+            &MetadataLocation::Directory(metadata_dir.clone()),
+        );
+        let rendered = buffer.rendered().into_inner();
+        fs::remove_dir_all(&metadata_dir).expect("remove metadata");
 
         assert!(rendered.contains("data-cheers-dev-tool=\"iterate\""));
         assert!(rendered.contains("http://127.0.0.1:49154/client.js?token=script-token"));

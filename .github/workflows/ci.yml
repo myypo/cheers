@@ -59,6 +59,7 @@ jobs:
   cargo-deny:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         checks:
           - advisories
