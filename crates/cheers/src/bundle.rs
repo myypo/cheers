@@ -257,12 +257,28 @@ struct Loader {
     virtual_modules: HashMap<String, String>,
 }
 
-include!(concat!(env!("OUT_DIR"), "/datastar_loader.rs"));
+/// The vendored Datastar sources by module name, such as `engine/engine`.
+pub(crate) static DATASTAR_MODULES: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/datastar_modules.rs"));
+
+fn datastar_module(name: &str) -> Option<&'static str> {
+    DATASTAR_MODULES
+        .iter()
+        .find_map(|(module, source)| (*module == name).then_some(*source))
+}
 
 impl Load for Loader {
     fn load(&self, filename: &FileName) -> Result<ModuleData, Error> {
         let source_file = match filename {
-            FileName::Real(path) => self.load_datastar_file(path),
+            FileName::Real(path) => {
+                let name = path.to_string_lossy();
+                let content = datastar_module(&name)
+                    .with_context(|| format!("unknown datastar module: {name}"))?;
+                self.cm.new_source_file(
+                    FileName::Custom(format!("datastar/{name}")).into(),
+                    content.to_owned(),
+                )
+            }
             FileName::Custom(name) => {
                 let content = self
                     .virtual_modules
