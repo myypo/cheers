@@ -329,7 +329,7 @@
                 clippy-workspace = {
                   enable = true;
                   name = "clippy";
-                  entry = "${rust-hook-env}/bin/rust-hook-env cargo clippy --offline --all-features --keep-going -- -D warnings";
+                  entry = "${rust-hook-env}/bin/rust-hook-env cargo clippy --offline --all-features --all-targets --keep-going -- -D warnings";
                   files = "\\.rs$";
                   pass_filenames = false;
                   raw.priority = 40;
@@ -339,6 +339,13 @@
                   raw.priority = 41;
                   name = "nextest";
                   entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run --workspace";
+                  pass_filenames = false;
+                };
+                nextest-all-features = {
+                  enable = true;
+                  raw.priority = 42;
+                  name = "nextest (--all-features)";
+                  entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run -p cheers -p cheers-ast -p cheers-macros --all-features";
                   pass_filenames = false;
                 };
                 readme-doctests = {
