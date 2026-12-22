@@ -25,9 +25,15 @@
             overlays = [ ];
             pkgs = import inputs.nixpkgs { inherit overlays system; };
             pre-commit-hooks = inputs.pre-commit-hooks.lib.${system}.run;
+            # Chromium's renderer crashes on a page with a text field when there are no fonts, so
+            # it doesn't rely on the host's.
+            test-browser = pkgs.writeShellScript "test-browser" ''
+              export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts.minimal ]; }}
+              exec ${pkgs.lib.getExe pkgs.chromium} "$@"
+            '';
           in
           f {
-            inherit pkgs pre-commit-hooks;
+            inherit pkgs pre-commit-hooks test-browser;
             inherit (inputs.self.checks.${system}) pre-commit-check;
           }
         );
@@ -37,6 +43,7 @@
         {
           pkgs,
           pre-commit-check,
+          test-browser,
           ...
         }:
         let
@@ -54,7 +61,7 @@
         {
           default = pkgs.mkShell {
             env = {
-              CHROME_BIN = "${pkgs.chromium}/bin/chromium";
+              CHROME_BIN = "${test-browser}";
               LD_LIBRARY_PATH = "${pkgs.lib.makeLibraryPath [ pkgs.openssl ]}";
             };
 
@@ -84,7 +91,12 @@
       );
 
       checks = forEachSupportedSystem (
-        { pkgs, pre-commit-hooks, ... }:
+        {
+          pkgs,
+          pre-commit-hooks,
+          test-browser,
+          ...
+        }:
         let
           cargo-cheers-dev = pkgs.writeShellApplication {
             name = "cargo-cheers";
@@ -117,7 +129,6 @@
               cargo
               cargo-nextest
               chromedriver
-              chromium
               clippy
               cmake
               coreutils
@@ -128,7 +139,7 @@
               util-linux
             ];
             text = ''
-              export CHROME_BIN=${pkgs.chromium}/bin/chromium
+              export CHROME_BIN=${test-browser}
               exec "$@"
             '';
           };

@@ -67,6 +67,8 @@ Build tests with `cheers::router::new(...)`. Register any generated actions on t
 
 `App` connects to the WebDriver at `WEBDRIVER_URL`. When `CHEERS_TEST_BROWSER_POOL` names a directory, each `App` borrows a running Chromium from it, in a fresh browser context, instead of starting its own; whoever sets the variable stops those browsers after the run, as `scripts/nextest-chromedriver.sh` does for nextest. Open extra tabs and windows with the session's `new_tab` and `new_window`, which keep them in that context.
 
+An `invalid session id` error on a page with an `input` or `textarea` usually means the machine has no fonts, which crashes Chromium. Install one, such as DejaVu.
+
 ## Actions and patches
 
 Navigate, wait for the initial target, fill inputs by semantic selectors, click the real control, wait for the patched DOM, then assert final text/structure.

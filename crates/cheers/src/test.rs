@@ -69,6 +69,10 @@ mod pool {
 /// Drive the browser through [`App::run`], whose [`Session`] builds URLs for the server and
 /// waits for Datastar after navigating.
 ///
+/// On Linux, the browser needs at least one font installed, which minimal containers may lack.
+/// Without one, Chromium crashes on a page with a text field and WebDriver reports an
+/// `invalid session id`.
+///
 /// In debug builds, a test fails when the app's pages reported a [`Diagnostic`] it did not take
 /// with [`Session::take_diagnostics`].
 ///
