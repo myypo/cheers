@@ -91,14 +91,25 @@ fn is_compressible(headers: &HeaderMap) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::Infallible, io, time::Duration};
+    use std::{convert::Infallible, io, sync::Arc, time::Duration};
 
-    use axum::{body::Bytes, http::Request, response::IntoResponse, routing::get};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZstdDecoder};
+    use axum::{
+        body::{BodyDataStream, Bytes},
+        http::Request,
+        response::IntoResponse,
+        routing::get,
+    };
+    use tokio::{
+        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+        sync::Semaphore,
+    };
     use tower::ServiceExt as _;
 
     use super::*;
+    use crate::prelude::*;
 
+    const ENCODINGS: [&str; 3] = ["gzip", "br", "zstd"];
     const GZIP_HEADER_LEN: usize = 10;
     const PAGE: &str = "<p>A page long enough to be worth compressing</p>";
 
@@ -109,16 +120,20 @@ mod tests {
     where
         R: IntoResponse + 'static,
     {
-        compress(Router::new().route("/", get(async move || response())))
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::ACCEPT_ENCODING, accept_encoding)
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
-            .await
-            .expect("router should respond")
+        let app = compress(Router::new().route("/", get(async move || response())));
+        request(app, accept_encoding).await
+    }
+
+    async fn request(app: Router, accept_encoding: &str) -> Response {
+        app.oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::ACCEPT_ENCODING, accept_encoding)
+                .body(Body::empty())
+                .expect("request should build"),
+        )
+        .await
+        .expect("router should respond")
     }
 
     fn encoding(response: &Response) -> Option<&str> {
@@ -126,6 +141,40 @@ mod tests {
             .headers()
             .get(header::CONTENT_ENCODING)
             .map(|value| value.to_str().expect("encoding should be ASCII"))
+    }
+
+    /// Decodes as much as possible of a body that may not be complete yet.
+    async fn decode(encoding: &str, received: &[u8]) -> String {
+        let mut decoder: Box<dyn AsyncRead + Unpin + Send + '_> = match encoding {
+            "gzip" => Box::new(GzipDecoder::new(received)),
+            "br" => Box::new(BrotliDecoder::new(received)),
+            "zstd" => Box::new(ZstdDecoder::new(received)),
+            _ => panic!("unexpected encoding: {encoding}"),
+        };
+        let mut decoded = Vec::new();
+        while let Ok(1..) = decoder.read_buf(&mut decoded).await {}
+        String::from_utf8(decoded).expect("the body should be UTF-8")
+    }
+
+    async fn receive_until(
+        want: &str,
+        encoding: &str,
+        chunks: &mut BodyDataStream,
+        received: &mut Vec<u8>,
+    ) {
+        while !decode(encoding, received).await.contains(want) {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), chunks.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{encoding}: {want:?} should be sent while the body is pending, got {} bytes",
+                        received.len()
+                    )
+                })
+                .expect("the body should still be open")
+                .expect("the body should not fail");
+            received.extend_from_slice(&chunk);
+        }
     }
 
     #[tokio::test]
@@ -267,7 +316,7 @@ mod tests {
         let app = compress(Router::new().route("/", page));
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        for accept_encoding in ["identity", "gzip"] {
+        for accept_encoding in ["identity", "gzip", "br", "zstd"] {
             let mut client = tokio::net::TcpStream::connect(addr)
                 .await
                 .expect("client should connect");
@@ -312,27 +361,81 @@ mod tests {
     #[tokio::test]
     async fn chunks_are_sent_before_the_body_ends() {
         for content_type in ["text/html", "text/event-stream"] {
-            let response = respond("gzip", move || {
-                let chunk = Ok::<_, Infallible>(Bytes::from_static(PAGE.as_bytes()));
-                let body = stream::iter([chunk]).chain(stream::pending());
-                (
-                    [(header::CONTENT_TYPE, content_type)],
-                    Body::from_stream(body),
-                )
+            for accept_encoding in ENCODINGS {
+                let response = respond(accept_encoding, move || {
+                    let chunk = Ok::<_, Infallible>(Bytes::from_static(PAGE.as_bytes()));
+                    let body = stream::iter([chunk]).chain(stream::pending());
+                    (
+                        [(header::CONTENT_TYPE, content_type)],
+                        Body::from_stream(body),
+                    )
+                })
+                .await;
+                assert_eq!(encoding(&response), Some(accept_encoding), "{content_type}");
+
+                let mut chunks = response.into_body().into_data_stream();
+                receive_until(PAGE, accept_encoding, &mut chunks, &mut Vec::new()).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn async_blocks_are_sent_as_they_resolve() {
+        let first = Arc::new(Semaphore::new(0));
+        let second = Arc::new(Semaphore::new(0));
+        let page = {
+            let (first, second) = (first.clone(), second.clone());
+            get(async move || {
+                let resolve = async |gate: Arc<Semaphore>, data: &'static str| {
+                    gate.acquire()
+                        .await
+                        .expect("semaphore should be open")
+                        .forget();
+                    data
+                };
+                let first = resolve(first.clone(), "First data");
+                let second = resolve(second.clone(), "Second data");
+                html! {
+                    main {
+                        @async {
+                            @let data = first.await;
+                            p { (data) }
+                        } @else {
+                            p { "First fallback" }
+                        }
+                        @async {
+                            @let data = second.await;
+                            p { (data) }
+                        } @else {
+                            p { "Second fallback" }
+                        }
+                    }
+                }
             })
-            .await;
-            assert_eq!(encoding(&response), Some("gzip"), "{content_type}");
+        };
+        let app = crate::router::new(
+            Router::new().route("/", page),
+            crate::router::Config::default(),
+        )
+        .expect("router should build");
+
+        for accept_encoding in ENCODINGS {
+            let response = request(app.clone(), accept_encoding).await;
+            assert_eq!(encoding(&response), Some(accept_encoding));
 
             let mut chunks = response.into_body().into_data_stream();
-            let mut received = 0;
-            while received <= GZIP_HEADER_LEN {
-                received += tokio::time::timeout(Duration::from_secs(5), chunks.next())
-                    .await
-                    .expect("the chunk should be flushed while the body is pending")
-                    .expect("the body should still be open")
-                    .expect("the body should not fail")
-                    .len();
-            }
+            let mut received = Vec::new();
+            receive_until(
+                "Second fallback",
+                accept_encoding,
+                &mut chunks,
+                &mut received,
+            )
+            .await;
+            first.add_permits(1);
+            receive_until("First data", accept_encoding, &mut chunks, &mut received).await;
+            second.add_permits(1);
+            receive_until("Second data", accept_encoding, &mut chunks, &mut received).await;
         }
     }
 }

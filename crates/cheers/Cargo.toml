@@ -69,6 +69,12 @@ walkdir.workspace = true
 [dev-dependencies]
 assert_fs.workspace = true
 ast.workspace = true
+async-compression = { workspace = true, features = [
+  "brotli",
+  "gzip",
+  "tokio",
+  "zstd",
+] }
 proptest.workspace = true
 trybuild = "1"
 
