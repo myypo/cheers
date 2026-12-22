@@ -4,6 +4,8 @@ use axum::{Router, response::Html, routing::get};
 
 #[cfg(test)]
 mod hooks;
+#[cfg(test)]
+mod tracking;
 
 pub fn router() -> Router {
     Router::new().route(
