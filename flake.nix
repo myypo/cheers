@@ -158,6 +158,16 @@
               exec "$@"
             '';
           };
+          nextest-no-debug-assertions = pkgs.writeShellApplication {
+            name = "nextest-no-debug-assertions";
+            runtimeInputs = [ rust-hook-env ];
+            # Dependencies keep their debug assertions so that the build from `nextest` is reused.
+            text = ''
+              rust-hook-env cargo nextest run --workspace \
+                --config 'profile.dev.debug-assertions=false' \
+                --config 'profile.dev.package."*".debug-assertions=true'
+            '';
+          };
           nix-package-build-check = pkgs.writeShellApplication {
             name = "nix-package-build-check";
             runtimeInputs = [ pkgs.nix ];
@@ -363,6 +373,7 @@
                 nextest = {
                   enable = true;
                   raw.priority = 41;
+                  raw.groups = [ "test" ];
                   name = "nextest";
                   entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run --workspace";
                   pass_filenames = false;
@@ -370,6 +381,7 @@
                 nextest-all-features = {
                   enable = true;
                   raw.priority = 42;
+                  raw.groups = [ "test-all-features" ];
                   name = "nextest (--all-features)";
                   entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run -p cheers -p cheers-ast -p cheers-macros --all-features";
                   pass_filenames = false;
@@ -377,16 +389,18 @@
                 readme-doctests = {
                   enable = true;
                   raw.priority = 41;
+                  raw.groups = [ "test-all-features" ];
                   name = "README doctests";
                   entry = "${readme-doctest-check}/bin/readme-doctest-check";
                   pass_filenames = false;
                   always_run = true;
                 };
-                nextest-release = {
+                nextest-no-debug-assertions = {
                   enable = true;
                   raw.priority = 44;
-                  name = "nextest (--release)";
-                  entry = "${rust-hook-env}/bin/rust-hook-env cargo nextest run --workspace --release";
+                  raw.groups = [ "test" ];
+                  name = "nextest (no debug assertions)";
+                  entry = "${nextest-no-debug-assertions}/bin/nextest-no-debug-assertions";
                   pass_filenames = false;
                 };
               };

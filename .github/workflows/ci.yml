@@ -3,19 +3,19 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Pull requests can only restore caches saved by `main` or by themselves.
+  push:
+    branches: [main]
 
 jobs:
-  ci:
+  flake:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
+    if: ${{ !github.event.pull_request.draft }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: cachix/install-nix-action@96951a368ba55167b55f1c916f7d416bac6505fe # v31.10.3
+      - uses: ./.github/actions/setup-nix
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-          extra_nix_config: |
-            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
-            substituters = https://cache.nixos.org https://nix-community.cachix.org
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run flake checks
         run: nix flake check -L
@@ -25,18 +25,55 @@ jobs:
           nix develop --command cargo package --allow-dirty --no-verify
           -p cheers-ast -p cheers-macros -p cheers-prettyplease -p cargo-cheers -p cheers
 
-      # `commitlint` is skipped here and run by its own job: it needs the head commit and full
-      # history, while this job keeps the default merge-commit checkout so it tests the result
-      # of merging rather than the branch in isolation.
-      - name: Run flake-defined manual hook checks
+  # The flake's hooks, split by the dependency builds they share.
+  hooks:
+    name: hooks (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Skipped hooks have their own jobs; `flake` also builds the package.
+          - name: lint
+            hooks: >-
+              --no-group test --no-group test-all-features
+              --skip cargo-deny --skip commitlint --skip nix-package-build
+          - name: test
+            hooks: --group test
+          - name: test-all-features
+            hooks: --group test-all-features
+    env:
+      # Full debug info makes builds slower and caches larger; backtraces only need line numbers.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/setup-nix
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Cached build scripts are linked against the Nix store paths of this `flake.lock`.
+          key: ${{ matrix.name }}-${{ hashFiles('flake.lock') }}
+          cmd-format: nix develop --command {0}
+          # Every pull request would otherwise fill the repository's 10 GB with its own copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run hooks
         run: >-
           nix develop --command prek run --config .pre-commit-config.yaml
-          --all-files --stage manual --skip cargo-deny --skip commitlint
+          --all-files --stage manual --verbose ${{ matrix.hooks }}
 
   commitlint:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     steps:
+      # The head commit may predate the local action, so it comes from the merge commit.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/setup-nix
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       # Full history so `origin/main` resolves for `--from origin/main`, and the head commit
       # rather than the synthetic merge commit, whose `Merge ... into ...` subject is not a
       # conventional commit and would be rejected.
@@ -44,12 +81,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: cachix/install-nix-action@96951a368ba55167b55f1c916f7d416bac6505fe # v31.10.3
-        with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-          extra_nix_config: |
-            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
-            substituters = https://cache.nixos.org https://nix-community.cachix.org
 
       - name: Lint commit messages
         run: >-

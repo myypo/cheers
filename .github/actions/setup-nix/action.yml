@@ -1,0 +1,16 @@
+name: Set up Nix
+description: Install Nix with the binary caches the flake uses
+inputs:
+  github-token:
+    description: Token for fetching flake inputs from GitHub
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@96951a368ba55167b55f1c916f7d416bac6505fe # v31.10.3
+      with:
+        github_access_token: ${{ inputs.github-token }}
+        extra_nix_config: |
+          trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+          substituters = https://cache.nixos.org https://nix-community.cachix.org
