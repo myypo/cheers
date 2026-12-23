@@ -56,6 +56,8 @@ jobs:
           # Cached build scripts are linked against the Nix store paths of this `flake.lock`.
           key: ${{ matrix.name }}-${{ hashFiles('flake.lock') }}
           cmd-format: nix develop --command {0}
+          # Every pull request would otherwise fill the repository's 10 GB with its own copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run hooks
         run: >-
