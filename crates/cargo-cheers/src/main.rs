@@ -6,11 +6,14 @@ mod header_properties;
 #[cfg(test)]
 mod invariants;
 mod print;
+mod rustfmt;
 mod subsecond;
 #[cfg(test)]
 mod testing;
 mod trivia;
 mod unparse;
+
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -46,13 +49,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Format cheers macros in Rust files
     Fmt(FmtArgs),
     /// Run a Cheers app through Subsecond hot-patching and morph hot reloads
     Subsecond(SubsecondArgs),
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args = std::env::args().enumerate().filter_map(|(i, arg)| {
         if i == 1 && arg == "cheers" {
             None
@@ -64,6 +66,6 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Fmt(args) => fmt::run(args),
-        Commands::Subsecond(args) => subsecond::run(args),
+        Commands::Subsecond(args) => subsecond::run(args).map(|()| ExitCode::SUCCESS),
     }
 }
