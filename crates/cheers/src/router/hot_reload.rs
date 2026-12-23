@@ -1,8 +1,9 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{OnceLock, mpsc::Receiver},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
@@ -18,11 +19,19 @@ use notify::{RecommendedWatcher, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use super::assets::{AssetFile, asset_files};
+
 static LIVE_RELOAD_TX: OnceLock<broadcast::Sender<LiveReloadMessage>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
-struct LiveReloadMessage {
-    kind: &'static str,
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum LiveReloadMessage {
+    Reload,
+    PatchApplied,
+    /// The versions of assets by URL, for pages to compare with the ones they loaded.
+    Assets {
+        versions: BTreeMap<String, String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,18 +50,6 @@ struct AsyncIslandRenderItem {
     html: String,
 }
 
-impl LiveReloadMessage {
-    fn reload() -> Self {
-        Self { kind: "reload" }
-    }
-
-    fn patch_applied() -> Self {
-        Self {
-            kind: "patch_applied",
-        }
-    }
-}
-
 fn hot_reload_tx() -> &'static broadcast::Sender<LiveReloadMessage> {
     LIVE_RELOAD_TX.get_or_init(|| {
         let (tx, _rx) = tokio::sync::broadcast::channel(42);
@@ -61,10 +58,10 @@ fn hot_reload_tx() -> &'static broadcast::Sender<LiveReloadMessage> {
 }
 
 fn notify_patch_applied() {
-    let _ = hot_reload_tx().send(LiveReloadMessage::patch_applied());
+    let _ = hot_reload_tx().send(LiveReloadMessage::PatchApplied);
 }
 
-fn is_hot_reload_path(path: &Path) -> bool {
+fn is_source_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension == OsStr::new("rs"))
 }
@@ -234,6 +231,7 @@ where
         if !crate::subsecond::enabled() {
             spawn_reload_watcher();
         }
+        spawn_asset_poller();
         let rx = hot_reload_tx().subscribe();
         async move { ws.on_upgrade(move |socket| handle_socket(socket, rx)) }
     };
@@ -260,13 +258,95 @@ async fn render_async_islands(
     Json(AsyncIslandRenderResponse { islands })
 }
 
-fn spawn_reload_watcher() {
-    use std::time::{Duration, Instant};
+fn current_assets() -> LiveReloadMessage {
+    LiveReloadMessage::Assets {
+        versions: asset_files()
+            .into_iter()
+            .filter_map(|asset| Some((asset.version()?, asset.url)))
+            .map(|(version, url)| (url, version))
+            .collect(),
+    }
+}
+
+/// When a file was modified and its size.
+type Stamp = (SystemTime, u64);
+
+struct PolledAsset {
+    file: AssetFile,
+    seen: Option<Stamp>,
+    announced: Option<Stamp>,
+}
+
+impl PolledAsset {
+    /// Returns a changed asset once its file has stayed the same for two calls, because it may
+    /// still be being written on the first.
+    fn poll(&mut self) -> Option<(String, String)> {
+        let metadata = self.file.metadata().ok()?;
+        let stamp = Some((metadata.modified().ok()?, metadata.len()));
+        if std::mem::replace(&mut self.seen, stamp) != stamp || self.announced == stamp {
+            return None;
+        }
+        let version = self.file.version()?;
+        self.announced = stamp;
+        Some((self.file.url.clone(), version))
+    }
+}
+
+/// Assets are polled because watching them means watching directories, which builds delete, replace
+/// and create anew, and which are often ignored or outside the current directory.
+fn spawn_asset_poller() {
+    const INTERVAL: Duration = Duration::from_millis(100);
 
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
+        let mut assets: Vec<_> = asset_files()
+            .into_iter()
+            .map(|file| PolledAsset {
+                file,
+                seen: None,
+                announced: None,
+            })
+            .collect();
+        if assets.is_empty() {
+            return;
+        }
+
         std::thread::spawn(move || {
-            let mut last_update = Instant::now();
+            loop {
+                std::thread::sleep(INTERVAL);
+                if hot_reload_tx().receiver_count() == 0 {
+                    continue;
+                }
+                let versions: BTreeMap<_, _> =
+                    assets.iter_mut().filter_map(PolledAsset::poll).collect();
+                if !versions.is_empty() {
+                    let _ = hot_reload_tx().send(LiveReloadMessage::Assets { versions });
+                }
+            }
+        });
+    });
+}
+
+/// Waits for an event and then until there are none for a moment, so that saving several files, or
+/// one in several steps, reloads pages once and not too early.
+fn next_events(events: &Receiver<notify::Event>) -> Option<Vec<notify::Event>> {
+    const QUIET: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    let mut batch = vec![events.recv().ok()?];
+    let start = Instant::now();
+    while start.elapsed() < LIMIT
+        && let Ok(event) = events.recv_timeout(QUIET)
+    {
+        batch.push(event);
+    }
+    Some(batch)
+}
+
+fn spawn_reload_watcher() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        std::thread::spawn(move || {
             let mut watched = HashSet::new();
             let (notify_tx, notify_rx) = std::sync::mpsc::channel();
 
@@ -275,7 +355,9 @@ fn spawn_reload_watcher() {
                     let Ok(ev) = res else {
                         return;
                     };
-                    let _ = notify_tx.send(ev);
+                    if is_hot_reload_kind(&ev.kind) {
+                        let _ = notify_tx.send(ev);
+                    }
                 },
                 notify::Config::default(),
             ) {
@@ -291,24 +373,21 @@ fn spawn_reload_watcher() {
                 return;
             }
 
-            for ev in notify_rx {
-                forget_removed_paths(&mut watched, &ev);
-                if event_may_add_watchable_directory(&ev) {
+            while let Some(events) = next_events(&notify_rx) {
+                for event in &events {
+                    forget_removed_paths(&mut watched, event);
+                }
+                if events.iter().any(event_may_add_watchable_directory) {
                     let _ = watch_workspace_directories(&mut watcher, &mut watched);
                 }
 
-                if !is_hot_reload_kind(&ev.kind) || !ev.paths.iter().any(|p| is_hot_reload_path(p))
+                if events
+                    .iter()
+                    .flat_map(|event| &event.paths)
+                    .any(|path| is_source_path(path))
                 {
-                    continue;
+                    let _ = hot_reload_tx().send(LiveReloadMessage::Reload);
                 }
-
-                const DEBOUNCE: Duration = Duration::from_millis(500);
-                let now = Instant::now();
-                if now.duration_since(last_update) < DEBOUNCE {
-                    continue;
-                }
-                last_update = now;
-                let _ = hot_reload_tx().send(LiveReloadMessage::reload());
             }
         });
     });
@@ -326,6 +405,11 @@ fn ensure_subsecond_bridge() {
 }
 
 async fn handle_socket(mut socket: WebSocket, mut rx: broadcast::Receiver<LiveReloadMessage>) {
+    // Assets may have changed since the page loaded them, even in an earlier process.
+    if send_message(&mut socket, current_assets()).await.is_err() {
+        return;
+    }
+
     loop {
         tokio::select! {
             msg = socket.recv() => match msg {
@@ -343,7 +427,7 @@ async fn handle_socket(mut socket: WebSocket, mut rx: broadcast::Receiver<LiveRe
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if send_message(&mut socket, LiveReloadMessage::reload()).await.is_err() {
+                    if send_message(&mut socket, LiveReloadMessage::Reload).await.is_err() {
                         break;
                     }
                 }
