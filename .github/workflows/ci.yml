@@ -31,7 +31,7 @@ jobs:
       - name: Run flake-defined manual hook checks
         run: >-
           nix develop --command prek run --config .pre-commit-config.yaml
-          --all-files --stage manual --skip cargo-deny --skip commitlint
+          --all-files --stage manual --verbose --skip cargo-deny --skip commitlint
 
   commitlint:
     runs-on: ubuntu-latest
