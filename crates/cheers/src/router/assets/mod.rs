@@ -8,10 +8,11 @@ use std::{
 
 use axum::{
     Router,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::IntoResponse,
-    routing::get,
+    http::{HeaderMap, HeaderValue, header},
+    routing::{MethodRouter, get},
 };
+#[cfg(debug_assertions)]
+use axum::{http::StatusCode, response::IntoResponse};
 use lightningcss::{
     printer::PrinterOptions,
     stylesheet::{ParserFlags, ParserOptions, StyleSheet},
@@ -23,7 +24,7 @@ use crate::{
     },
     bundle,
     components::{CssBundle, JsBundle},
-    router::Error,
+    router::{Error, compression},
     track::TrackConfig,
 };
 
@@ -41,6 +42,19 @@ fn assets_headers(content_type: &'static str) -> HeaderMap {
     }
 
     headers
+}
+
+/// Serves an asset whose contents are fixed once the router is built.
+fn fixed_asset<S>(content_type: &'static str, contents: String) -> Result<MethodRouter<S>, Error>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let headers = assets_headers(content_type);
+    if cfg!(debug_assertions) {
+        return Ok(get(async move || (headers, contents)));
+    }
+    compression::precompressed(headers, contents)
+        .map_err(|e| Error::Bundling(format!("compress asset: {e}")))
 }
 
 const DATASTAR_ENTRY_MODULE: &str = "cheers/datastar-entry";
@@ -146,14 +160,8 @@ where
     )
     .map_err(|e| Error::Bundling(format!("bundle javascript: {e}")))?;
     set_static_path(&JS_PATH, &js_path, "JS_PATH")?;
-    let bundle: &'static str = bundle.leak();
-    let datastar_handler = move || async move {
-        let headers = assets_headers("text/javascript");
 
-        (StatusCode::OK, headers, bundle).into_response()
-    };
-
-    let mut router = Router::new().route(js_path.as_str(), get(datastar_handler));
+    let mut router = Router::new().route(&js_path, fixed_asset("text/javascript", bundle)?);
 
     #[cfg(debug_assertions)]
     let mut css_bundle_paths = HashSet::new();
@@ -189,13 +197,7 @@ where
 
     #[cfg(not(debug_assertions))]
     for (css_path, stylesheet) in css_bundles {
-        let stylesheet: &'static str = stylesheet.leak();
-        let handler = move || async move {
-            let headers = assets_headers("text/css");
-            (StatusCode::OK, headers, stylesheet).into_response()
-        };
-
-        router = router.route(css_path.as_str(), get(handler));
+        router = router.route(&css_path, fixed_asset("text/css", stylesheet)?);
     }
 
     #[cfg(debug_assertions)]
@@ -232,13 +234,7 @@ where
 
     #[cfg(not(debug_assertions))]
     for (js_path, bundle) in js_bundles {
-        let bundle: &'static str = bundle.leak();
-        let handler = move || async move {
-            let headers = assets_headers("text/javascript");
-            (StatusCode::OK, headers, bundle).into_response()
-        };
-
-        router = router.route(js_path.as_str(), get(handler));
+        router = router.route(&js_path, fixed_asset("text/javascript", bundle)?);
     }
 
     #[cfg(debug_assertions)]
@@ -269,15 +265,10 @@ where
 
     #[cfg(not(debug_assertions))]
     if let Some(sprite_sheet) = sprite_sheet {
-        let svg_handler = move || {
-            let sprite_sheet = sprite_sheet.clone();
-            async move {
-                let headers = assets_headers("image/svg+xml");
-                (StatusCode::OK, headers, sprite_sheet).into_response()
-            }
-        };
-
-        router = router.route(svg_sprite_path(), get(svg_handler));
+        router = router.route(
+            svg_sprite_path(),
+            fixed_asset("image/svg+xml", sprite_sheet)?,
+        );
     }
 
     Ok(router)
@@ -1187,6 +1178,28 @@ mod tests {
         assert!(got.starts_with("/assets/"));
         assert!(got.ends_with(".js"));
         assert_ne!(got, "/assets/datastar.js");
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[tokio::test]
+    async fn compresses_the_runtime_ahead_of_requests_in_release_builds() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt as _;
+
+        let app = crate::router::new(Router::new(), crate::router::Config::default())
+            .expect("router should build");
+        let request = Request::builder()
+            .uri(js_url())
+            .header(header::ACCEPT_ENCODING, "br")
+            .body(Body::empty())
+            .expect("request should build");
+        let response = app.oneshot(request).await.expect("router should respond");
+
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+        assert!(
+            response.headers().contains_key(header::CONTENT_LENGTH),
+            "a body compressed for each response has no known length"
+        );
     }
 
     #[cfg(not(debug_assertions))]

@@ -1,10 +1,15 @@
+use std::io::{self, Write as _};
+
 use axum::{
     Router,
-    body::{Body, HttpBody as _},
-    http::{Extensions, HeaderMap, StatusCode, Version, header},
+    body::{Body, Bytes, HttpBody as _},
+    http::{Extensions, HeaderMap, HeaderValue, StatusCode, Version, header},
     middleware::map_response,
     response::Response,
+    routing::{MethodRouter, get},
 };
+use brotli::enc::BrotliEncoderParams;
+use flate2::{Compression, write::GzEncoder};
 use futures::{StreamExt as _, stream};
 use tower_http::compression::{CompressionLayer, Predicate, predicate::SizeAbove};
 
@@ -24,6 +29,50 @@ where
             CompressionLayer::new().compress_when(SizeAbove::default().and(has_compressible_type)),
         )
         .layer(map_response(pace_encoded_body))
+}
+
+/// Serves `contents` from copies compressed here, at levels too slow to use for each response.
+///
+/// There is no Zstandard copy: Brotli's is smaller, and browsers that accept Zstandard accept
+/// Brotli too. Other clients get theirs from [`compress`].
+pub fn precompressed<S>(headers: HeaderMap, contents: String) -> io::Result<MethodRouter<S>>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::best());
+    gzip.write_all(contents.as_bytes())?;
+    let gzip = Bytes::from(gzip.finish()?);
+
+    let mut brotli = Vec::new();
+    brotli::BrotliCompress(
+        &mut contents.as_bytes(),
+        &mut brotli,
+        &BrotliEncoderParams::default(),
+    )?;
+    let brotli = Bytes::from(brotli);
+
+    let contents = Bytes::from(contents);
+    let select_copy = move |mut response: Response| {
+        let encoding = response.headers().get(header::CONTENT_ENCODING);
+        let copy = match encoding.map(HeaderValue::as_bytes) {
+            Some(b"gzip") => Some(gzip.clone()),
+            Some(b"br") => Some(brotli.clone()),
+            _ => None,
+        };
+        if let Some(copy) = copy {
+            *response.body_mut() = Body::from(copy);
+        }
+        async { response }
+    };
+
+    Ok(get(async move || (headers, contents))
+        // Only picks the encoding: it compresses a body as it is read, and this one never is.
+        .route_layer(
+            CompressionLayer::new()
+                .no_zstd()
+                .compress_when(SizeAbove::new(0)),
+        )
+        .route_layer(map_response(select_copy)))
 }
 
 /// Marks a response whose body [`pace_streamed_body`] paced.
@@ -91,14 +140,13 @@ fn is_compressible(headers: &HeaderMap) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::Infallible, io, sync::Arc, time::Duration};
+    use std::{convert::Infallible, sync::Arc, time::Duration};
 
     use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZstdDecoder};
     use axum::{
-        body::{BodyDataStream, Bytes},
-        http::Request,
+        body::{BodyDataStream, to_bytes},
+        http::{Method, Request},
         response::IntoResponse,
-        routing::get,
     };
     use tokio::{
         io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
@@ -248,6 +296,76 @@ mod tests {
         .await;
 
         assert_eq!(encoding(&response), Some("gzip"));
+    }
+
+    #[tokio::test]
+    async fn precompressed_assets_are_served_in_the_encoding_the_client_prefers() {
+        let script = include_str!("assets/track-plugin.ts").to_owned();
+        let headers = HeaderMap::from_iter([(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/javascript"),
+        )]);
+        let asset = precompressed(headers, script.clone()).expect("asset should compress");
+        let app = compress(Router::new().route("/", asset));
+
+        for (accept_encoding, want) in [
+            ("gzip, deflate, br, zstd", Some("br")),
+            ("gzip, br;q=0.5", Some("gzip")),
+            ("gzip", Some("gzip")),
+            ("zstd", Some("zstd")),
+            ("identity", None),
+        ] {
+            let response = request(app.clone(), accept_encoding).await;
+
+            assert_eq!(encoding(&response), want, "{accept_encoding:?}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+            let vary: Vec<_> = response.headers().get_all(header::VARY).iter().collect();
+            assert_eq!(vary, ["accept-encoding"], "{accept_encoding:?}");
+
+            let length = response.headers().get(header::CONTENT_LENGTH).cloned();
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("the body should not fail");
+            let Some(want) = want else {
+                assert_eq!(body, script);
+                continue;
+            };
+            assert_eq!(decode(want, &body).await, script, "{accept_encoding:?}");
+            // Only a body compressed before the request has a known length.
+            let want_length = (want != "zstd").then(|| HeaderValue::from(body.len()));
+            assert_eq!(length, want_length, "{accept_encoding:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn precompressed_assets_answer_other_methods_without_their_body() {
+        let asset =
+            precompressed(HeaderMap::new(), PAGE.repeat(10)).expect("asset should compress");
+        let app = compress(Router::new().route("/", asset));
+
+        for (method, want_status, want_encoding) in [
+            (Method::HEAD, StatusCode::OK, Some("br")),
+            (Method::POST, StatusCode::METHOD_NOT_ALLOWED, None),
+        ] {
+            let request = Request::builder()
+                .method(&method)
+                .uri("/")
+                .header(header::ACCEPT_ENCODING, "br")
+                .body(Body::empty())
+                .expect("request should build");
+            let response = app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("router should respond");
+
+            assert_eq!(response.status(), want_status, "{method}");
+            assert_eq!(encoding(&response), want_encoding, "{method}");
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("the body should not fail");
+            assert!(body.is_empty(), "{method}");
+        }
     }
 
     #[tokio::test]

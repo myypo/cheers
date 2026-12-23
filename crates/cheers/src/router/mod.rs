@@ -70,7 +70,8 @@ pub(crate) fn live_reload_enabled() -> bool {
 ///   `Redirect::to`, navigates the browser there; see [`datastar_redirect`] for the details and for
 ///   redirects from layers added to the returned router.
 /// - A path with a trailing slash redirects to the path without it.
-/// - Responses are compressed when the client accepts it.
+/// - Responses are compressed when the client accepts it. Release builds compress the assets they
+///   serve once, here.
 /// - In debug builds, the runtime posts the problems it finds in a page, such as a patch that
 ///   matched no element or an uncaught error, to `/cheers/diagnostics`, and the server logs each
 ///   with `tracing::warn!`. A `cheers::test::App` test fails on them.
