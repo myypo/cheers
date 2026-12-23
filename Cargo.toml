@@ -66,6 +66,8 @@ tower-http = { version = "0.6.6", features = [
   "compression-gzip",
   "compression-zstd",
 ] }
+brotli = "9"
+flate2 = "1"
 tokio-tungstenite = { version = "0.29" }
 libc = { version = "0.2" }
 thirtyfour = { version = "0.38.3", default-features = false, features = [
