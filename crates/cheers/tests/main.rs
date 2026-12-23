@@ -2073,6 +2073,78 @@ fn scoped_signal_works_without_generated_ids() {
 }
 
 #[test]
+fn svg_accepts_xml_namespaced_attributes() {
+    assert_eq!(
+        svg! { svg xml:lang="en" { text xml:space="preserve" { "a  b" } } }
+            .render()
+            .as_inner(),
+        r#"<svg xml:lang="en"><text xml:space="preserve">a  b</text></svg>"#
+    );
+    assert_eq!(
+        html! { svg xml:lang="en" { text xml:space="preserve" { "a  b" } } }
+            .render()
+            .as_inner(),
+        r#"<svg xml:lang="en"><text xml:space="preserve">a  b</text></svg>"#
+    );
+}
+
+mod caller_names {
+    use cheers::prelude::*;
+
+    mod aria {
+        pub const NAME: &str = "aria";
+    }
+    mod data {
+        pub const NAME: &str = "data";
+    }
+    mod xml {
+        pub const NAME: &str = "xml";
+    }
+    struct GlobalAttributes;
+    impl GlobalAttributes {
+        const NAME: &str = "trait";
+    }
+
+    #[test]
+    fn are_not_shadowed_by_validation_items() {
+        assert_eq!(
+            html! {
+                p title=(aria::NAME) { (data::NAME) (xml::NAME) (GlobalAttributes::NAME) }
+            }
+            .render()
+            .as_inner(),
+            r#"<p title="aria">dataxmltrait</p>"#
+        );
+        assert_eq!(
+            svg! { text { (aria::NAME) (data::NAME) (xml::NAME) } }
+                .render()
+                .as_inner(),
+            "<text>ariadataxml</text>"
+        );
+    }
+
+    #[tokio::test]
+    async fn are_not_shadowed_in_async_blocks() {
+        let rendered = html! {
+            @async {
+                @let name = async { data::NAME }.await;
+                p { (name) (aria::NAME) (xml::NAME) }
+            } @else {
+                p { (data::NAME) }
+            }
+        };
+        let body = axum::body::to_bytes(
+            axum::response::IntoResponse::into_response(rendered).into_body(),
+            usize::MAX,
+        )
+        .await
+        .expect("body should stream");
+
+        assert!(String::from_utf8_lossy(&body).contains("<p>dataariaxml</p>"));
+    }
+}
+
+#[test]
 fn svg_macro_foreign_object_switches_back_to_html() {
     let result = svg! {
         svg width="200" height="200" {

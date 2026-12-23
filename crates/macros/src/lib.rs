@@ -98,48 +98,7 @@ fn expand_js_script_lazy(tokens: proc_macro::TokenStream) -> proc_macro::TokenSt
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// #[derive(Cheers)]
-/// #[id("input")]
-/// struct TodoItem {
-///     #[id]
-///     id: u64,
-///     #[signal]
-///     done: bool,
-///     #[form]
-///     title: String,
-/// }
-///
-/// impl Render for TodoItem {
-///     fn render_to(&self, buffer: &mut Buffer<Element>) {
-///         let TodoItemIds { id, id_input } = self.ids();
-///         let TodoItemSignals { signal_done } = self.signals();
-///         let TodoItemFormNames { form_title } = self.form_names();
-///
-///         html! {
-///             label for=id_input {
-///                 input id=id type="checkbox" !bind(signal_done) name=(form_title);
-///             }
-///         }
-///         .render_to(buffer);
-///     }
-/// }
-///
-/// let rendered = TodoItem {
-///     id: 1,
-///     done: false,
-///     title: String::from("Write docs"),
-/// }
-/// .render()
-/// .into_inner();
-///
-/// assert!(rendered.contains("id=\"todo_item-1\""));
-/// assert!(rendered.contains("for=\"todo_item-1-input\""));
-/// assert!(rendered.contains("data-bind=\"_todo_item['1']['done']\""));
-/// assert!(rendered.contains("name=\"title\""));
-/// ```
+#[doc = include_str!("../docs/cheers.md")]
 pub fn cheers_derive(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let item = parse_macro_input!(item as ItemStruct);
 
@@ -171,26 +130,7 @@ pub fn cheers_derive(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// let name = String::from("Ferris");
-/// let page = html! {
-///     section {
-///         h1 { "Hello" }
-///         p { (name) }
-///     }
-/// };
-///
-/// assert_eq!(page.render().into_inner(), "<section><h1>Hello</h1><p>Ferris</p></section>");
-///
-/// let url = "/profile";
-/// let redirect = html! {
-///     script { (js_script! { "location.assign(" url ")" }) }
-/// };
-///
-/// assert_eq!(redirect.render().into_inner(), "<script>location.assign('/profile')</script>");
-/// ```
+#[doc = include_str!("../docs/html.md")]
 pub fn html(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_document_lazy(tokens, NodeFlavour::Html)
 }
@@ -216,21 +156,7 @@ pub fn __validation_table_checks(_tokens: proc_macro::TokenStream) -> proc_macro
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// let sprite = svg! {
-///     svg viewBox="0 0 16 16" xml:lang="en" {
-///         defs {
-///             symbol id="icon-check" viewBox="0 0 16 16" {
-///                 path d="M6.5 11.2 3.3 8l-1.1 1.1 4.3 4.3L14 5.9l-1.1-1.1z";
-///             }
-///         }
-///     }
-/// };
-///
-/// assert!(sprite.render().into_inner().contains("<symbol id=\"icon-check\""));
-/// ```
+#[doc = include_str!("../docs/svg.md")]
 pub fn svg(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_document_lazy(tokens, NodeFlavour::Xml(XmlFlavour::Svg))
 }
@@ -243,18 +169,7 @@ pub fn svg(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::macros::attribute;
-/// use cheers::prelude::*;
-///
-/// let kind = String::from("primary");
-/// let class = attribute! { "btn btn-" (kind) };
-/// let page = html! {
-///     button class=class { "Save" }
-/// };
-///
-/// assert_eq!(page.render().into_inner(), r#"<button class="btn btn-primary">Save</button>"#);
-/// ```
+#[doc = include_str!("../docs/attribute.md")]
 pub fn attribute(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_attribute_lazy(tokens)
 }
@@ -264,19 +179,7 @@ pub fn attribute(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// let onclick = datastar_source! {
-///     "console.log("
-///     (signal_name)
-///     ")"
-/// };
-///
-/// html! {
-///     button !on:click(onclick) { "Log" }
-/// };
-/// ```
+#[doc = include_str!("../docs/datastar_source.md")]
 pub fn datastar_source(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_datastar_source_lazy(tokens)
 }
@@ -288,21 +191,7 @@ pub fn datastar_source(tokens: proc_macro::TokenStream) -> proc_macro::TokenStre
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// let busy = datastar_object! {
-///     "disabled": (@&signal_saving),
-///     "aria-busy": (@&signal_saving),
-/// };
-///
-/// html! {
-///     button !attr(..(@&busy)) { "Save" }
-///     button !attr(..(@&busy), "disabled": { (@&signal_saving) " || !" (@&signal_valid) }) {
-///         "Publish"
-///     }
-/// };
-/// ```
+#[doc = include_str!("../docs/datastar_object.md")]
 pub fn datastar_object(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     ast::generate::lazy::<DatastarObject>(tokens.into())
         .map(|lazy| quote::quote!(::cheers::datastar_object::DatastarObject::__new(#lazy)))
@@ -320,16 +209,7 @@ pub fn datastar_object(tokens: proc_macro::TokenStream) -> proc_macro::TokenStre
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// let url = "/profile";
-/// let script = ExecuteScript::new(js_script! {
-///     "window.location.assign("
-///     url
-///     ");"
-/// });
-/// ```
+#[doc = include_str!("../docs/js_script.md")]
 pub fn js_script(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_js_script_lazy(tokens)
 }
@@ -345,29 +225,7 @@ pub fn js_script(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///
 /// The type hint is optional.
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-///
-/// #[derive(Cheers)]
-/// struct Projects {
-///     #[id]
-///     id: u64,
-/// }
-///
-/// impl Render for Projects {
-///     fn render_to(&self, buffer: &mut Buffer<Element>) {
-///         scoped_signal!(signal_fetching: bool);
-///         scoped_signal!(signal_busy);
-///
-///         html! {
-///             button !on:click("@get('/items')") !indicator(signal_fetching) { "Refresh" }
-///             div !show(signal_fetching, initially: false) { "Loading..." }
-///             p !signals(signal_busy: true) {}
-///         }
-///         .render_to(buffer);
-///     }
-/// }
-/// ```
+#[doc = include_str!("../docs/scoped_signal.md")]
 pub fn scoped_signal(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
     scoped_signal::expand(tokens)
 }
@@ -391,16 +249,7 @@ pub fn scoped_signal(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream
 ///
 /// # Example
 ///
-/// ```ignore
-/// use cheers::prelude::*;
-/// use axum::extract::Path;
-///
-/// #[action(POST)]
-/// async fn save_user(Path(id): Path<u64>) {}
-///
-/// let action = SaveUserAction { id: 7 };
-/// assert_eq!(action.render().into_inner(), "@post('/cheers/actions/save_user/7')");
-/// ```
+#[doc = include_str!("../docs/action.md")]
 pub fn action(
     args: proc_macro::TokenStream,
     item: proc_macro::TokenStream,

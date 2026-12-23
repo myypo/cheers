@@ -76,11 +76,14 @@ mod pool {
 /// In debug builds, a test fails when the app's pages reported a [`Diagnostic`] it did not take
 /// with [`Session::take_diagnostics`].
 ///
-/// ```ignore
+/// ```no_run
+/// # async fn test(router: axum::Router) -> thirtyfour::error::WebDriverResult<()> {
 /// cheers::test::App::new(router).await?.run(|app| async move {
 ///     app.goto(app.url("/")).await?;
 ///     Ok(())
 /// }).await?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct App {
     addr: SocketAddr,
@@ -270,11 +273,14 @@ impl App {
     /// with [`Session::take_diagnostics`]. Before checking, `run` has the page the browser ends on
     /// run its pending checks and waits for every report the tab sent to arrive.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # async fn test(router: axum::Router) -> thirtyfour::error::WebDriverResult<()> {
     /// cheers::test::App::new(router).await?.run(|app| async move {
     ///     app.goto(app.url("/")).await?;
     ///     Ok(())
     /// }).await?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn run<F, Fut, T>(self, f: F) -> WebDriverResult<T>
     where
@@ -495,12 +501,19 @@ impl Session {
     /// Each call holds one request; several holds for the same action take its requests in the
     /// order they were made. Only a registered action's requests are held.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use cheers::prelude::*;
+    /// # use thirtyfour::By;
+    /// # #[action(POST)]
+    /// # async fn save() {}
+    /// # async fn test(app: cheers::test::Session) -> thirtyfour::error::WebDriverResult<()> {
     /// let held = app.hold_action::<SaveAction>();
     /// app.find(By::Css("button")).await?.click().await?;
     /// held.reached().await?;
     /// // The page still shows the request as pending.
     /// held.release();
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn hold_action<A: ActionDef>(&self) -> HeldAction {
         self.hooks.hold(A::METHOD, A::PATH, hooks::Stage::Response)
@@ -538,7 +551,9 @@ impl Session {
     /// capture is active and lists the items received and the track requests that were not
     /// recorded, such as ones the app failed.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use cheers::track::Item;
+    /// # async fn test(app: cheers::test::Session) -> thirtyfour::error::WebDriverResult<()> {
     /// let opened = app
     ///     .wait_for_tracked(|items| {
     ///         items.iter().find_map(|item| match item {
@@ -547,6 +562,8 @@ impl Session {
     ///         })
     ///     })
     ///     .await?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn wait_for_tracked<T>(
         &self,
@@ -562,13 +579,17 @@ impl Session {
     /// [`App::run`] fails a test whose pages reported a diagnostic it did not take, so a test that
     /// expects one takes it here. Only debug builds report diagnostics.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use cheers::test::DiagnosticKind;
+    /// # async fn test(app: cheers::test::Session) -> thirtyfour::error::WebDriverResult<()> {
     /// app.goto(app.url("/search")).await?;
     /// let diagnostics = app.take_diagnostics().await?;
     /// assert!(matches!(
     ///     diagnostics[0].kind,
     ///     DiagnosticKind::FormSubmittedOutsideOnSubmit { .. }
     /// ));
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn take_diagnostics(&self) -> WebDriverResult<Vec<Diagnostic>> {
         let unsettled = unsettled_reports(&self.driver).await?;
