@@ -283,6 +283,56 @@ where
     Ok(router)
 }
 
+/// An application asset that debug builds serve from its file.
+#[cfg(debug_assertions)]
+pub(super) struct AssetFile {
+    /// Where the asset is served, without its version.
+    pub(super) url: String,
+    location: AssetSourceLocation,
+    file: &'static str,
+}
+
+#[cfg(debug_assertions)]
+impl AssetFile {
+    pub(super) fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        registered_asset_file_path(self.location, self.file).metadata()
+    }
+
+    pub(super) fn version(&self) -> Option<String> {
+        asset_version(self.location, self.file)
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn asset_files() -> Vec<AssetFile> {
+    let stylesheets = CssBundler::css_bundle_registrations()
+        .into_iter()
+        .map(|it| AssetFile {
+            url: public_asset_url(&make_css_bundle_path(it.location, it.css_file, it.contents)),
+            location: it.location,
+            file: it.css_file,
+        });
+    let scripts = JsBundleBundler::js_bundle_registrations()
+        .into_iter()
+        .map(|it| AssetFile {
+            url: public_asset_url(&make_js_bundle_path(it.location, it.js_file, it.contents)),
+            location: it.location,
+            file: it.js_file,
+        });
+    stylesheets.chain(scripts).collect()
+}
+
+/// Identifies the current contents of an asset, or `None` if it cannot be read.
+#[cfg(debug_assertions)]
+fn asset_version(location: AssetSourceLocation, file: &str) -> Option<String> {
+    let contents = std::fs::read(registered_asset_file_path(location, file)).ok()?;
+    let mut hasher = DefaultHasher::new();
+    contents.hash(&mut hasher);
+
+    use base64::Engine;
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes()))
+}
+
 pub struct CssBundler;
 
 fn printer_options<'a>() -> PrinterOptions<'a> {
@@ -330,19 +380,31 @@ pub(crate) fn js_url() -> String {
 }
 
 pub(crate) fn js_bundle_url(bundle: &JsBundle) -> String {
-    public_asset_url(&make_js_bundle_path(
+    bundle_url(
+        &make_js_bundle_path(bundle.location, bundle.js_file, bundle.contents),
         bundle.location,
         bundle.js_file,
-        bundle.contents,
-    ))
+    )
 }
 
 pub(crate) fn css_bundle_url(bundle: &CssBundle) -> String {
-    public_asset_url(&make_css_bundle_path(
+    bundle_url(
+        &make_css_bundle_path(bundle.location, bundle.css_file, bundle.contents),
         bundle.location,
         bundle.css_file,
-        bundle.contents,
-    ))
+    )
+}
+
+/// In release builds `path` already depends on the contents of the asset. Debug builds serve
+/// whatever its file contains, and live reload compares the version added here with that.
+#[cfg_attr(not(debug_assertions), expect(unused_variables))]
+fn bundle_url(path: &str, location: AssetSourceLocation, file: &str) -> String {
+    let url = public_asset_url(path);
+    #[cfg(debug_assertions)]
+    if let Some(version) = asset_version(location, file) {
+        return format!("{url}?v={version}");
+    }
+    url
 }
 
 fn public_asset_url(path: &str) -> String {

@@ -39,109 +39,22 @@ impl Render for Doctype {
     }
 }
 
-/// Renders the core Cheers client-side runtime scripts.
-///
-/// This includes the `datastar.js` runtime and the SSR streaming helper. When the router was
-/// built with a [`crate::track::TrackConfig`], the served runtime also includes the tracking
-/// plugin. In debug builds it also includes the WebSocket live-reload script, unless a
-/// `cheers::test::App` has been created in this process. With the
-/// `subsecond` feature enabled, that script morphs rebuilt HTML after Subsecond patches instead of
-/// reloading the page.
-///
-/// In debug builds, the runtime logs a console warning for each form without an `action` attribute
-/// that an action taking a form submits from outside the form's `!on:submit`, such as from a
-/// `type="button"` button, because pressing Enter in it submits it natively and reloads the page.
-///
-/// Include this in pages that use Cheers client-side behaviors such as actions, signals and patching
-///
-/// # Example
-///
-/// ```
-/// use cheers::{components::Scripts, prelude::*};
-///
-/// let rendered = html! {
-///     Scripts;
-/// }
-/// .render()
-/// .into_inner();
-///
-/// assert!(rendered.contains("/cheers/assets/"));
-/// ```
-#[derive(Cheers, Default)]
-pub struct Scripts;
+/// Defines `connectLiveReload`, which [`PAGE_LIVE_RELOAD`] and [`SUBSECOND_LIVE_RELOAD`] call.
+const LIVE_RELOAD_CLIENT: &str = include_str!("router/assets/live-reload.js");
 
-impl Render for Scripts {
-    fn render_to(&self, buffer: &mut Buffer<crate::context::Element>) {
-        let script = format!(
-            r#"<script data-cheers-runtime="datastar" src="{}"></script>"#,
-            js_url()
-        );
-        // XSS SAFETY: JS URL is computed by us
-        buffer.dangerously_get_string().push_str(&script);
-        if crate::router::live_reload_enabled() {
-            if !crate::subsecond::enabled() {
-                buffer.dangerously_get_string().push_str(
-                    r#"
-<script data-cheers-runtime="live-reload">
-(function() {
-  let attempts = 0;
-  let reconnectTimer = null;
+const PAGE_LIVE_RELOAD: &str = r#"
+  connectLiveReload("Cheers live-reload", () => window.location.reload(), (message) => {
+    if (message.kind === "reload") {
+      console.log("Cheers reload event received, reloading page...");
+      window.location.reload();
+    }
+  });
+"#;
 
-  function connect() {
-    const url = new URL("/cheers/live-reload", window.location.href);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(url.href);
-
-    socket.onopen = function() {
-      if (attempts !== 0) {
-          window.location.reload();
-      }
-      console.log("Cheers live-reload connected");
-      attempts = 0;
-    };
-
-    socket.onmessage = function(event) {
-      let message = null;
-      try { message = JSON.parse(event.data); } catch (_) {}
-      if (message && message.kind === "reload") {
-        console.log("Cheers reload event received, reloading page...");
-        window.location.reload();
-      }
-    };
-
-    socket.onclose = function() {
-      const delay = Math.min(50 * Math.pow(1.25, attempts), 1000);
-      attempts++;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, delay);
-    };
-
-    socket.onerror = function(err) {
-      console.error("Cheers live-reload WebSocket error:", err);
-
-      if (reconnectTimer === null) {
-        socket.close();
-      }
-    };
-  }
-
-  connect();
-})();
-</script>
-                "#,
-                );
-            } else {
-                buffer.dangerously_get_string().push_str(
-                    r#"
-<script data-cheers-runtime="live-reload">
-(function() {
+const SUBSECOND_LIVE_RELOAD: &str = r#"
   if (window.__cheersSubsecondLiveReloadStarted) return;
   window.__cheersSubsecondLiveReloadStarted = true;
 
-  let attempts = 0;
-  let reconnectTimer = null;
   let morphing = false;
 
   function delay(ms) {
@@ -311,55 +224,68 @@ impl Render for Scripts {
     window.location.reload();
   }
 
-  function parseMessage(data) {
-    try { return JSON.parse(data); } catch (_) { return null; }
-  }
+  connectLiveReload("Cheers Subsecond live-reload", morphCurrentPage, (message) => {
+    if (message.kind === "patch_applied") {
+      morphCurrentPage();
+    } else if (message.kind === "reload") {
+      console.log("Cheers Subsecond hot reload falling back to page reload", message.kind);
+      window.location.reload();
+    }
+  });
+"#;
 
-  function connect() {
-    const url = new URL("/cheers/live-reload", window.location.href);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(url.href);
+/// Renders the core Cheers client-side runtime scripts.
+///
+/// This includes the `datastar.js` runtime and the SSR streaming helper. When the router was
+/// built with a [`crate::track::TrackConfig`], the served runtime also includes the tracking
+/// plugin. In debug builds it also includes the WebSocket live-reload script, unless a
+/// `cheers::test::App` has been created in this process. It swaps a changed
+/// [`include_css!`](crate::include_css) stylesheet in place, and reloads the page when a source
+/// file or an [`include_js_bundle!`](crate::include_js_bundle) script on it changes. With the
+/// `subsecond` feature enabled, it morphs rebuilt HTML after Subsecond patches instead of reloading
+/// the page for source files.
+///
+/// In debug builds, the runtime logs a console warning for each form without an `action` attribute
+/// that an action taking a form submits from outside the form's `!on:submit`, such as from a
+/// `type="button"` button, because pressing Enter in it submits it natively and reloads the page.
+///
+/// Include this in pages that use Cheers client-side behaviors such as actions, signals and patching
+///
+/// # Example
+///
+/// ```
+/// use cheers::{components::Scripts, prelude::*};
+///
+/// let rendered = html! {
+///     Scripts;
+/// }
+/// .render()
+/// .into_inner();
+///
+/// assert!(rendered.contains("/cheers/assets/"));
+/// ```
+#[derive(Cheers, Default)]
+pub struct Scripts;
 
-    socket.onopen = function() {
-      if (attempts !== 0) morphCurrentPage();
-      console.log("Cheers Subsecond live-reload connected");
-      attempts = 0;
-    };
-
-    socket.onmessage = function(event) {
-      const message = parseMessage(event.data);
-      if (message && message.kind === "patch_applied") {
-        morphCurrentPage();
-      } else if (message && message.kind === "reload") {
-        console.log("Cheers Subsecond hot reload falling back to page reload", message.kind);
-        window.location.reload();
-      }
-    };
-
-    socket.onclose = function() {
-      const retryDelay = Math.min(50 * Math.pow(1.25, attempts), 1000);
-      attempts++;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, retryDelay);
-    };
-
-    socket.onerror = function(err) {
-      console.error("Cheers Subsecond live-reload WebSocket error:", err);
-
-      if (reconnectTimer === null) {
-        socket.close();
-      }
-    };
-  }
-
-  connect();
-})();
-</script>
-                "#,
-            );
-            }
+impl Render for Scripts {
+    fn render_to(&self, buffer: &mut Buffer<crate::context::Element>) {
+        let script = format!(
+            r#"<script data-cheers-runtime="datastar" src="{}"></script>"#,
+            js_url()
+        );
+        // XSS SAFETY: JS URL is computed by us
+        buffer.dangerously_get_string().push_str(&script);
+        if crate::router::live_reload_enabled() {
+            // XSS SAFETY: static scripts
+            let output = buffer.dangerously_get_string();
+            output.push_str("\n<script data-cheers-runtime=\"live-reload\">\n(function() {\n");
+            output.push_str(LIVE_RELOAD_CLIENT);
+            output.push_str(if crate::subsecond::enabled() {
+                SUBSECOND_LIVE_RELOAD
+            } else {
+                PAGE_LIVE_RELOAD
+            });
+            output.push_str("})();\n</script>\n");
 
             #[cfg(all(feature = "pi-extension", debug_assertions))]
             render_cheers_iterate_script_to(
