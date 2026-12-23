@@ -68,6 +68,12 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     steps:
+      # The head commit may predate the local action, so it comes from the merge commit.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/setup-nix
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       # Full history so `origin/main` resolves for `--from origin/main`, and the head commit
       # rather than the synthetic merge commit, whose `Merge ... into ...` subject is not a
       # conventional commit and would be rejected.
@@ -75,9 +81,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: ./.github/actions/setup-nix
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Lint commit messages
         run: >-
