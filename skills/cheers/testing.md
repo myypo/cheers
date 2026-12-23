@@ -74,8 +74,17 @@ An `invalid session id` error on a page with an `input` or `textarea` usually me
 Navigate, wait for the initial target, fill inputs by semantic selectors, click the real control, wait for the patched DOM, then assert final text/structure.
 
 ```rust
-app.find(By::Css("input[name='name']")).await?.send_keys("Balin").await?;
-app.query(By::Css("button")).with_text("Save").and_clickable().first().await?.click().await?;
+app.find(By::Css("input[name='name']"))
+    .await?
+    .send_keys("Balin")
+    .await?;
+app.query(By::Css("button"))
+    .with_text("Save")
+    .and_clickable()
+    .first()
+    .await?
+    .click()
+    .await?;
 let row = app.find(By::Css("tbody tr:last-child")).await?;
 assert!(row.text().await?.contains("Balin"));
 ```
@@ -89,7 +98,13 @@ request overtaking it), hold it on the server instead of patching `window.fetch`
 
 ```rust
 let held = app.hold_action::<SaveAction>();
-app.query(By::Css("button")).with_text("Save").and_clickable().first().await?.click().await?;
+app.query(By::Css("button"))
+    .with_text("Save")
+    .and_clickable()
+    .first()
+    .await?
+    .click()
+    .await?;
 held.reached().await?;
 assert!(!app.find(By::Css("button")).await?.is_enabled().await?);
 held.release();
@@ -147,10 +162,20 @@ When browser behavior matters but the full page is noise, mount a focused route:
 
 ```rust
 async fn component_route(ctx: State<Ctx>) -> Rendered<String> {
-    html! { Doctype; html { body { MyComponent data=(ctx.usecase.load()); } } }.render()
+    html! {
+        Doctype;
+        html {
+            body {
+                MyComponent data=(ctx.usecase.load());
+            }
+        }
+    }
+    .render()
 }
 
-Router::new().route("/", get(page)).route("/components/my-component", get(component_route))
+Router::new()
+    .route("/", get(page))
+    .route("/components/my-component", get(component_route))
 ```
 
 ## Selector preference
@@ -167,7 +192,11 @@ Prefer selectors in this order:
 let section = format!("section[aria-labelledby='{}']", MyComponent::id_title());
 app.find(By::Css(&section)).await?;
 
-let row = app.find(By::Css("table[aria-label='Crew assignments'] tbody tr:nth-of-type(1)")).await?;
+let row = app
+    .find(By::Css(
+        "table[aria-label='Crew assignments'] tbody tr:nth-of-type(1)",
+    ))
+    .await?;
 let text = row.text().await?;
 assert!(text.contains("Mockli Gemfinder"));
 assert!(text.contains("Gem QA face"));

@@ -412,6 +412,7 @@ dependencies = [
  "clap",
  "crop",
  "glob",
+ "ignore",
  "predicates",
  "pretty_assertions",
  "proc-macro2",
@@ -419,6 +420,7 @@ dependencies = [
  "quote",
  "rustc_lexer",
  "syn 2.0.119",
+ "toml",
 ]
 
 [[package]]

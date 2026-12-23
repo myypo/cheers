@@ -165,13 +165,12 @@ To run several expressions from one attribute, join them inside the fragment, ne
 When the same `!attr` or `!style` entries go on several elements, build them once with `datastar_object!`, which takes the same `key: value` entries, and spread it with `..`. Later entries override spread keys. Only `datastar_object!` values can be spread, and a spread can't be conditional. In these entries and in `!computed`, every value must render something: an `@if` needs an `@else`, and an interpolated value must not be empty, which the macro can't check:
 
 ```rust
-let busy = datastar_object! {
-    "disabled": (@&signal_saving),
-    "aria-busy": (@&signal_saving),
-};
+let busy = datastar_object! { "disabled": (@&signal_saving), "aria-busy": (@&signal_saving) };
 html! {
     button !attr(..(@&busy)) { "Save" }
-    button !attr(..(@&busy), "disabled": { (@&signal_saving) " || !" (@&signal_valid) }) { "Publish" }
+    button !attr(..(@&busy), "disabled": { (@&signal_saving) " || !" (@&signal_valid) }) {
+        "Publish"
+    }
 }
 ```
 
@@ -264,6 +263,8 @@ After editing Cheers templates, format changed files, for example:
 ```bash
 cargo cheers fmt --rustfmt <edited-files-or-directories>
 ```
+
+It exits with 1 and names the file and line when a macro does not parse. In CI, add `--check` to list unformatted files without writing them.
 
 Before finishing, run the app's normal checks, such as relevant `cargo test`, `cargo clippy`, or project-specific validation.
 
