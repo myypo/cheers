@@ -16,7 +16,7 @@ use thirtyfour::prelude::*;
 
 type Calls = Arc<Mutex<Vec<String>>>;
 
-const VALUES: [&str; 6] = ["..", ".", "~", "~..", "a/b", "%2e%2e"];
+const VALUES: [&str; 6] = ["..", ".", "", "~", "a/../b", "%2e%2e"];
 
 #[action(POST)]
 async fn rename(

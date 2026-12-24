@@ -236,11 +236,9 @@ pub fn scoped_signal(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream
 /// Applying `#[action(METHOD)]` generates a companion `...Action` type that renders to the
 /// client-side action string used by Cheers attributes such as `!on:click`.
 ///
-/// Path parameters are taken from `Path<_>` arguments. Each one follows a `~` in the URL, as in
-/// `/cheers/actions/save_user/~7`, so that a value of `..` can't lead to another action. Form
-/// submission is enabled when the handler takes a `Form<_>` argument or an argument marked with
-/// `#[form]`. Action options are configured with
-/// `.options(ActionOptions::new().retry(ActionRetry::Never))`, including retry timing through
+/// Path parameters are taken from `Path<_>` arguments. Form submission is enabled when the handler
+/// takes a `Form<_>` argument or an argument marked with `#[form]`. Action options are configured
+/// with `.options(ActionOptions::new().retry(ActionRetry::Never))`, including retry timing through
 /// `.retry_interval(...)`, `.retry_scaler(...)`, `.retry_max_wait(...)`, and
 /// `.retry_max_count(...)`, request headers through `.header(name, value)`, whether a request stays
 /// open while the page is hidden through `.open_when_hidden(...)`, and how requests from the same
@@ -249,9 +247,12 @@ pub fn scoped_signal(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream
 /// `ActionOptions`.
 /// Register the generated route explicitly with `Router::action::<...Action>()`.
 ///
-/// A reverse proxy in front of the app must forward the path as it received it, since one that
-/// decodes and normalizes it can turn an argument containing `/` into a different path. In nginx,
-/// that means a `proxy_pass` without a trailing slash or path.
+/// Path arguments are escaped with `~` instead of `%`, so `a/b` is sent as `a~2Fb` and no value can
+/// change which action is called, even behind a proxy that decodes and normalizes paths. In a URL
+/// written by hand, only a `~` itself needs escaping, as `~7E`; percent-encoding still works for the
+/// rest. The handler and all of its extractors receive the original values, but middleware added
+/// with `Router::layer` or `Router::route_layer` runs earlier and sees the escaped ones, so a check
+/// that depends on a path argument belongs in an extractor.
 ///
 /// # Example
 ///

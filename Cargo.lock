@@ -486,7 +486,6 @@ dependencies = [
  "libc",
  "lightningcss",
  "notify",
- "percent-encoding",
  "proptest",
  "serde",
  "serde_json",
