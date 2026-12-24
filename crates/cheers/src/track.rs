@@ -10,6 +10,9 @@ use crate::{prelude::*, render::push_json_source_to_html_attribute};
 
 /// Global tracking configuration embedded into the Cheers runtime bundle.
 ///
+/// Every page that renders [`Scripts`](crate::components::Scripts) then reports its page view and
+/// uncaught exceptions. Add events of your own with [`TrackAction`].
+///
 /// Mount a matching Axum route yourself and deserialize incoming payloads with
 /// [`Batch`]. Pass this config to [`crate::router::new`].
 ///
@@ -250,6 +253,27 @@ impl Render for PageStatus {
     }
 }
 
+/// Tracks an event of your own when the Datastar attribute it is rendered in runs.
+///
+/// It arrives as [`Item::Analytics`], with the value as its [`props`](AnalyticsEvent::props).
+///
+/// # Example
+///
+/// ```
+/// use cheers::prelude::*;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize)]
+/// #[serde(rename_all = "snake_case")]
+/// enum LedgerEvent {
+///     VaultOpened { vault_id: u64 },
+/// }
+///
+/// let button = html! {
+///     button !on:click((TrackAction(LedgerEvent::VaultOpened { vault_id: 7 }))) { "Open vault" }
+/// };
+/// # assert!(button.render().as_inner().contains("@track("));
+/// ```
 pub struct TrackAction<P: Serialize>(pub P);
 
 impl<P: Serialize> Render<DatastarSource> for TrackAction<P> {

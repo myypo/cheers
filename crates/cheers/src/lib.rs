@@ -5,6 +5,10 @@ extern crate self as cheers;
 mod readme_doctests {}
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../skills/cheers/SKILL.md")]
+mod skill_doctests {}
+
+#[cfg(doctest)]
 mod macro_doctests {
     #[doc = include_str!("../../macros/docs/action.md")]
     mod action {}

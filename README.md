@@ -223,59 +223,12 @@ scripts and rebuilt apps reload the page. Rebuilding is up to you, for example w
 
 `cargo cheers subsecond` also rebuilds. It patches the running app without restarting it, and pages
 keep their signals and inputs. It needs [`dioxus-cli`](https://crates.io/crates/dioxus-cli), and the
-app has to create its router with `cheers::subsecond::router`, as above. Restart it after changing
-the type of the router's state or a type inside it, which can crash the running app.
+app has to create its router with `cheers::subsecond::router`, as above.
 
 ## Tracking
 
-With a `TrackConfig`, every page that renders `Scripts` reports its page view and uncaught
-exceptions to a route of your app. `TrackAction` adds events of your own:
-
-```rust
-use axum::{Router, http::StatusCode, routing::post};
-use cheers::{
-    prelude::*,
-    track::{Item, TrackConfig, TrackRequest},
-};
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LedgerEvent {
-    VaultOpened { vault_id: u64 },
-}
-
-fn open_vault_button(vault_id: u64) -> impl Render {
-    html! {
-        button !on:click((TrackAction(LedgerEvent::VaultOpened { vault_id }))) { "Open vault" }
-    }
-}
-
-async fn ingest(track: TrackRequest<LedgerEvent>) -> StatusCode {
-    for item in track.batch.items {
-        match item {
-            Item::PageView(view) => println!("viewed {}", view.context.pathname),
-            Item::Analytics(event) => match event.props {
-                LedgerEvent::VaultOpened { vault_id } => println!("opened vault {vault_id}"),
-            },
-            Item::Exception(exception) => println!("failed: {}", exception.message),
-        }
-    }
-    StatusCode::ACCEPTED
-}
-
-fn app() -> Result<Router, cheers::router::Error> {
-    let track = TrackConfig::new("/_track").service("guild-ledger");
-
-    cheers::router::new(
-        Router::new().route("/_track", post(ingest)),
-        cheers::router::Config::default().track(track),
-    )
-}
-```
-
-Failed batches are sent again, so an item can arrive twice or out of order. See
-[`examples/track`](examples/track/src/main.rs) for a complete app.
+With a `TrackConfig`, pages report their views, uncaught exceptions and events of your own to a
+route of your app. See [`examples/track`](examples/track/src/main.rs) and the `cheers::track` docs.
 
 ## Acknowledgements
 

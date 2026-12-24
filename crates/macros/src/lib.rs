@@ -92,7 +92,7 @@ fn expand_js_script_lazy(tokens: proc_macro::TokenStream) -> proc_macro::TokenSt
 /// - `#[form(name: Type)]` on the struct adds an extra field to the generated form type.
 /// - `#[form_derive(...)]` adds derives to the generated `...Form` type.
 /// - `#[prop(default(...))]` marks a component field as optional when used from `html!`.
-///   Optional props are provided through a trailing `(prop=value)` group; use `()` to opt into
+///   Optional props are provided through a trailing `[prop=value]` group; use `[]` to opt into
 ///   defaults without overriding any optional props. This syntax cannot be combined with `..`
 ///   defaults syntax.
 ///
@@ -111,10 +111,12 @@ pub fn cheers_derive(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// Builds a lazily rendered HTML fragment.
 ///
 /// Use `html!` for normal Cheers markup. It can render elements, text, components, control flow,
-/// and interpolated values with `(expr)`.
+/// and interpolated values with `(expr)`. Text and attribute values are escaped, except for `Raw`
+/// and `RawAttribute`.
 ///
 /// `html!` captures interpolated values by value. Use `(@&expr)` in expression positions when
-/// you want to borrow instead and keep using the original value after the macro invocation.
+/// you want to borrow instead and keep using the original value after the macro invocation. Only
+/// variables and their fields can be borrowed this way.
 ///
 /// The body of an HTML `script` element that browsers run as JavaScript (no `type`, `module`, or a
 /// JavaScript MIME type) renders in the `ScriptSource` context, as in `js_script!`: string literals
@@ -127,8 +129,6 @@ pub fn cheers_derive(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// `CssString`, `CssIdent`, an `ElementId` (rendered as an identifier) or `RawStyle`. Rust strings
 /// don't render there. Elements, components and `@async` are rejected. An SVG `style` renders its
 /// body as text.
-///
-/// # Example
 ///
 #[doc = include_str!("../docs/html.md")]
 pub fn html(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -175,7 +175,13 @@ pub fn attribute(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
 }
 
 #[proc_macro]
-/// Builds a JavaScript source fragment for Datastar attributes.
+/// Builds a JavaScript source fragment for Datastar attributes, to store, reuse or pass around.
+///
+/// For a fragment used once, write the same content in braces in the attribute itself, as in
+/// `!on:click({ (signal_count) "++" })`.
+///
+/// String literals are raw source. Interpolated strings become JavaScript string literals, and
+/// signals and actions render as the expressions that use them.
 ///
 /// # Example
 ///
@@ -188,6 +194,10 @@ pub fn datastar_source(tokens: proc_macro::TokenStream) -> proc_macro::TokenStre
 /// Builds a `cheers::datastar_object::DatastarObject` from the same `key: value` entries as
 /// `!attr(..)` and `!style(..)`, so one set of entries can be stored and spread into several
 /// attributes with `..`. Entries after a spread override its keys.
+///
+/// Only values built by this macro can be spread, and a spread can't be conditional. Each entry
+/// needs a value: an `@if` without an `@else` is rejected, but an interpolated value that renders
+/// nothing isn't noticed and breaks the attribute.
 ///
 /// # Example
 ///
