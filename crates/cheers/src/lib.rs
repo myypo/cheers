@@ -38,6 +38,7 @@ mod async_stream;
 mod bundle;
 pub mod components;
 mod context;
+pub mod csp;
 pub mod css;
 mod custom_event;
 pub mod datastar_object;

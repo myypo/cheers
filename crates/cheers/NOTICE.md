@@ -27,4 +27,5 @@ It keeps upstream's formatting, so that a diff against that tag shows only these
   that stayed connected, and reads the `datastar-optional` header.
 - `plugins/attributes/on.ts` still runs a delayed event when its element was only moved.
 - `plugins/attributes/bind.ts` clears an incomplete entry when its signal is emptied.
-- `plugins/watchers/patchElements.ts` reports patches that match nothing, unless they are optional.
+- `plugins/watchers/patchElements.ts` reports patches that match nothing, unless they are optional,
+  and executes only the scripts a patch brings, not those already on the page.

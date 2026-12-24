@@ -109,14 +109,17 @@ fn has_compressible_type(_: StatusCode, _: Version, headers: &HeaderMap, _: &Ext
     is_compressible(headers)
 }
 
-fn is_compressible(headers: &HeaderMap) -> bool {
-    let mime_type = headers
+pub fn mime_type(headers: &HeaderMap) -> &str {
+    headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .unwrap_or_default()
-        .trim();
+        .trim()
+}
 
+fn is_compressible(headers: &HeaderMap) -> bool {
+    let mime_type = mime_type(headers);
     mime_type.starts_with("text/")
         || matches!(
             mime_type,

@@ -277,6 +277,22 @@ fn app() -> Result<Router, cheers::router::Error> {
 Failed batches are sent again, so an item can arrive twice or out of order. See
 [`examples/track`](examples/track/src/main.rs) for a complete app.
 
+## Content Security Policy
+
+`Config::csp` sends pages with a strict [Content Security Policy], so browsers run only the scripts
+your app rendered, and Datastar works without `unsafe-eval`:
+
+```rust
+use cheers::{csp::Csp, router::Config};
+
+let config = Config::default().csp(Csp::strict().directive("frame-ancestors", "'none'"));
+```
+
+Scripts rendered with `html!` get the nonce the policy asks for. The `cheers::csp` docs cover other
+scripts, pages added after `cheers::router::new`, and what the policy doesn't protect from.
+
+[Content Security Policy]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
+
 ## Acknowledgements
 
 See [NOTICE.md](NOTICE.md) for third-party license notices.

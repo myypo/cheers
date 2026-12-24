@@ -59,6 +59,7 @@ where
         .map_err(|e| Error::Bundling(format!("compress asset: {e}")))
 }
 
+const CSP_NONCE_MODULE: &str = "cheers/csp-nonce";
 const DATASTAR_ENTRY_MODULE: &str = "cheers/datastar-entry";
 const DIAGNOSE_MODULE: &str = "cheers/diagnose";
 const FORM_SUBMIT_WARNING_MODULE: &str = "cheers/form-submit-warning";
@@ -78,7 +79,7 @@ fn runtime_entry(track: bool) -> String {
     if cfg!(debug_assertions) {
         entry.push_str("import './diagnose';\n");
     }
-    entry.push_str("import './datastar-entry';\nimport './ssr-stream';\n");
+    entry.push_str("import './csp-nonce';\nimport './datastar-entry';\nimport './ssr-stream';\n");
     if cfg!(debug_assertions) {
         entry.push_str("import './form-submit-warning';\n");
     }
@@ -95,6 +96,7 @@ fn runtime_entry(track: bool) -> String {
 fn datastar_modules(track: Option<&TrackConfig>) -> Result<Vec<bundle::VirtualModule>, Error> {
     let mut modules = vec![
         bundle::VirtualModule::new(RUNTIME_ENTRY_MODULE, runtime_entry(track.is_some())),
+        bundle::VirtualModule::new(CSP_NONCE_MODULE, include_str!("csp-nonce.ts")),
         bundle::VirtualModule::new(DATASTAR_ENTRY_MODULE, include_str!("datastar-entry.ts")),
         bundle::VirtualModule::new(SSR_STREAM_MODULE, include_str!("ssr-stream.ts")),
         bundle::VirtualModule::new(

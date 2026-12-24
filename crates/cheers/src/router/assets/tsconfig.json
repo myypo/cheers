@@ -13,6 +13,7 @@
   },
   "include": [
     "../../../vendor/datastar/src/globals.d.ts",
+    "csp-nonce.ts",
     "./datastar-entry.ts",
     "diagnose.ts",
     "form-submit-warning.ts",

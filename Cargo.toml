@@ -37,6 +37,7 @@ lightningcss = { version = "1.0.0-alpha.72", default-features = false }
 base64.version = "0.23"
 tracing = "0.1"
 ignore = { version = "0.4" }
+getrandom = "0.4"
 html-escape = { version = "0.3" }
 cssparser = "0.37"
 headers = "0.4"

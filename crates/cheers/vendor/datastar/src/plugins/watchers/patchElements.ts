@@ -163,6 +163,12 @@ const onPatchElements = (
     }
   }
 
+  // Cheers: the browser has handled every script on the page, and has blocked those without the
+  // nonce, so only the ones this patch brings are to be executed.
+  for (const script of DOCUMENT.querySelectorAll('script')) {
+    scripts.add(script)
+  }
+
   if (!selector && (mode === 'outer' || mode === 'replace')) {
     const children = Array.from(newContent.children)
     for (const child of children) {
@@ -216,9 +222,6 @@ const onPatchElements = (
 }
 
 const scripts = new WeakSet<HTMLScriptElement>()
-for (const script of DOCUMENT.querySelectorAll('script')) {
-  scripts.add(script)
-}
 
 const execute = (target: Element): void => {
   const elScripts =

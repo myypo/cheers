@@ -477,6 +477,7 @@ dependencies = [
  "dioxus-devtools",
  "flate2",
  "futures",
+ "getrandom 0.4.4",
  "headers",
  "hmac",
  "html-escape",

@@ -211,8 +211,9 @@ pub struct Scripts;
 
 impl Render for Scripts {
     fn render_to(&self, buffer: &mut Buffer<crate::context::Element>) {
+        let nonce = crate::csp::nonce_attribute();
         let script = format!(
-            r#"<script data-cheers-runtime="datastar" src="{}"></script>"#,
+            r#"<script data-cheers-runtime="datastar"{nonce} src="{}"></script>"#,
             js_url()
         );
         // XSS SAFETY: JS URL is computed by us
@@ -220,7 +221,9 @@ impl Render for Scripts {
         if crate::router::live_reload_enabled() {
             // XSS SAFETY: static scripts
             let output = buffer.dangerously_get_string();
-            output.push_str("\n<script data-cheers-runtime=\"live-reload\">\n(function() {\n");
+            output.push_str("\n<script data-cheers-runtime=\"live-reload\"");
+            output.push_str(&nonce);
+            output.push_str(">\n(function() {\n");
             output.push_str(LIVE_RELOAD_CLIENT);
             output.push_str(if crate::subsecond::enabled() {
                 SUBSECOND_LIVE_RELOAD
@@ -250,7 +253,9 @@ pub(crate) fn render_cheers_iterate_script_to(
     };
 
     let script_src = html_escape::encode_double_quoted_attribute(&script_src);
-    let script = format!(r#"<script data-cheers-dev-tool="iterate" src="{script_src}"></script>"#);
+    let nonce = crate::csp::nonce_attribute();
+    let script =
+        format!(r#"<script data-cheers-dev-tool="iterate"{nonce} src="{script_src}"></script>"#);
     // XSS SAFETY: script src is generated from a validated localhost origin and URL-safe token,
     // then escaped in attribute context. It is loaded only in debug builds.
     buffer.dangerously_get_string().push_str(&script);
@@ -338,7 +343,11 @@ impl JsBundle {
 
 impl Render for JsBundle {
     fn render_to(&self, buffer: &mut Buffer<Element>) {
-        let script = format!(r#"<script src="{}"></script>"#, js_bundle_url(self));
+        let script = format!(
+            r#"<script{} src="{}"></script>"#,
+            crate::csp::nonce_attribute(),
+            js_bundle_url(self)
+        );
         // XSS SAFETY: JS bundle URL is computed by us
         buffer.dangerously_get_string().push_str(&script);
     }

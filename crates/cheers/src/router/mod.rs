@@ -4,6 +4,7 @@ pub use assets::svg_sprite_url;
 pub use assets::{CSS_BUNDLER, SVG_SPRITE_BUNDLER};
 pub(crate) use assets::{css_bundle_url, js_bundle_url, js_url};
 mod compression;
+pub(crate) use compression::mime_type;
 mod datastar_redirect;
 pub use datastar_redirect::datastar_redirect;
 #[cfg(any(debug_assertions, feature = "test"))]
@@ -19,7 +20,7 @@ use std::{
 
 use axum::Router;
 
-use crate::{router::assets::assets_router, track::TrackConfig};
+use crate::{csp::Csp, router::assets::assets_router, track::TrackConfig};
 
 #[derive(Debug)]
 pub enum Error {
@@ -42,11 +43,21 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub track: Option<TrackConfig>,
+    pub csp: Option<Csp>,
 }
 
 impl Config {
     pub fn track(mut self, track: TrackConfig) -> Self {
         self.track = Some(track);
+        self
+    }
+
+    /// Sends pages with a Content Security Policy; see [`csp`](crate::csp).
+    ///
+    /// Routes, fallbacks and layers added to the router [`new`] returns are not covered; see
+    /// [`csp::protect`](crate::csp::protect).
+    pub fn csp(mut self, csp: Csp) -> Self {
+        self.csp = Some(csp);
         self
     }
 }
@@ -108,6 +119,13 @@ pub fn new<S: Clone + Send + Sync + 'static>(
     let router = router.layer(axum::middleware::from_fn(
         redirect_trailing_slash::redirect_trailing_slash,
     ));
+    let router = match config.csp {
+        Some(csp) => router.layer(axum::middleware::from_fn_with_state(
+            csp,
+            crate::csp::protect,
+        )),
+        None => router,
+    };
     let router = compression::compress(router);
 
     Ok(router)

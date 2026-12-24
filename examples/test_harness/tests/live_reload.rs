@@ -13,6 +13,7 @@ use cheers::{
     },
     Raw,
     components::{CssBundle, Doctype, JsBundle, Scripts},
+    csp::{self, Csp},
     prelude::*,
 };
 use thirtyfour::prelude::*;
@@ -147,6 +148,25 @@ fn page(scripts: &str, before_connecting: &'static str) -> String {
     }
     .render()
     .into_inner()
+}
+
+/// `page` under a strict policy, with its scripts, which were rendered ahead, given the nonce.
+fn strict_app(scripts: &'static str) -> Router {
+    let render = async move || {
+        let nonce = csp::nonce().expect("the response should have a nonce");
+        let page = page(scripts, "")
+            .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
+            .replace(
+                "<script data-cheers-runtime",
+                &format!("<script nonce=\"{nonce}\" data-cheers-runtime"),
+            );
+        Html(page)
+    };
+    cheers::router::new(
+        Router::new().route("/", get(render)),
+        cheers::router::Config::default().csp(Csp::strict()),
+    )
+    .expect("create the app with a policy")
 }
 
 const RED: &str = "rgb(255, 0, 0)";
@@ -308,6 +328,30 @@ async fn a_page_follows_its_assets_and_sources() {
         })
         .await
         .expect("run the app");
+
+    write(PAGE_CSS_FILE, color("red"));
+    cheers::test::App::new(strict_app(scripts))
+        .await
+        .expect("start the app with a policy")
+        .run(|app| async move {
+            app.goto(app.url("/")).await?;
+            wait_for(&app, "the initial page", |it| {
+                it.color == RED && it.from_script == 3
+            })
+            .await?;
+            settle().await;
+            write(PAGE_CSS_FILE, color("blue"));
+            wait_for(&app, "the changed stylesheet", |it| it.color == BLUE).await?;
+            let loads = state(&app).await?.loads;
+            write("page.js", "window.fromScript = 4;");
+            wait_for(&app, "the changed script", |it| {
+                it.from_script == 4 && it.loads > loads
+            })
+            .await?;
+            Ok(())
+        })
+        .await
+        .expect("run the app with a policy");
 
     fs::remove_dir_all(directory).expect("remove the directory");
 }

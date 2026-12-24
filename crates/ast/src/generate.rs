@@ -503,6 +503,13 @@ impl<'a> Generator<'a> {
         self.parts.push(Part::Static(lit));
     }
 
+    pub fn push_nonce_attribute(&mut self) {
+        let buffer_ident = Self::buffer_ident();
+        self.push_stmt(quote! {
+            ::cheers::__internal::__push_nonce_attribute(#buffer_ident);
+        });
+    }
+
     #[cfg(feature = "pi-extension")]
     pub fn push_element_source_hint(&mut self, source: LitStr) {
         let buffer_ident = Self::buffer_ident();
