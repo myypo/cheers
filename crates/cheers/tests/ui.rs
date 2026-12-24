@@ -17,6 +17,12 @@ fn broken_bundle_files_are_rejected() {
 }
 
 #[test]
+fn bundle_file_of_another_directory_is_rejected() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/bundle_file_of_another_directory.rs");
+}
+
+#[test]
 fn async_fallback_extra_node_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/async_fallback_extra_node.rs");

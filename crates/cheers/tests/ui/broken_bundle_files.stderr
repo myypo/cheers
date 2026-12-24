@@ -11,7 +11,9 @@ error: fixtures/syntax_error.js:2:16: Expression expected
   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: couldn't read `$DIR/tests/ui/fixtures/missing.css`: No such file or directory (os error 2)
- --> tests/ui/broken_bundle_files.rs:5:49
+ --> tests/ui/broken_bundle_files.rs:5:28
   |
 5 | const MISSING: CssBundle = cheers::include_css!("fixtures/missing.css");
-  |                                                 ^^^^^^^^^^^^^^^^^^^^^^
+  |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `::core::include_str` which comes from the expansion of the macro `cheers::include_css` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -372,8 +372,11 @@ fn bundle_runtime(debug: bool, track: bool) -> Result<String, Error> {
             ),
         ],
     )?;
-    // Classic scripts share their top-level names, and the bundler gives these short ones.
-    Ok(format!("(()=>{{{bundle}}})();\n"))
+    // Classic scripts share their top-level names, and the bundler gives these short ones. A page may
+    // run the script again, such as when it renders `Scripts` twice.
+    Ok(format!(
+        "(()=>{{if(window.__ssrStream)return;{bundle}}})();\n"
+    ))
 }
 
 #[test]

@@ -7,7 +7,7 @@ mod minify;
 
 use std::{env, fs};
 
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{
     Expr, ExprLit, Lit, LitStr, Token, parse_macro_input, punctuated::Punctuated, spanned::Spanned,
 };
@@ -59,24 +59,54 @@ fn include(
     let original = quote!(::core::include_str!(#file));
 
     // Rust Analyzer and doctests may have no source file.
-    let Some(source_file) = file.span().unwrap().local_file() else {
+    let span = file.span().unwrap();
+    let Some(source_path) = span.local_file() else {
         return original;
     };
-    let source = file_name(file).and_then(|name| {
-        let path = source_file.with_file_name(&name);
-        let error = |error| syn::Error::new_spanned(file, error);
-        let source = fs::read_to_string(&path)
-            .map_err(|e| error(format!("couldn't read `{}`: {e}", path.display())))?;
-        minify(&source).map_err(|e| error(format!("{name}:{e}")))
-    });
-    match (source, output) {
-        (Ok(minified), Output::Minified) => quote!({
-            const _: &::core::primitive::str = #original;
-            #minified
-        }),
-        (Ok(_), Output::Original) => original,
-        (Err(error), _) => error.to_compile_error(),
-    }
+    let name = match file_name(file) {
+        Ok(name) => name,
+        Err(error) => return error.to_compile_error(),
+    };
+    // `include_str!` reports the files that can't be read.
+    let source = fs::read_to_string(source_path.with_file_name(&name)).unwrap_or_default();
+    let minified = match minify(&source) {
+        Ok(minified) => minified,
+        Err(error) => {
+            return syn::Error::new_spanned(file, format!("{name}:{error}")).to_compile_error();
+        }
+    };
+    let contents = match output {
+        Output::Minified => quote!(#minified),
+        Output::Original => quote!(ORIGINAL),
+    };
+
+    // `include_str!` and `file!` go by the outermost macro call instead, which stable Rust doesn't
+    // tell procedural macros.
+    let source_file = span.file();
+    let message = format!(
+        "`{name}` is put together by a macro in another directory than its caller; have the caller \
+         pass the whole path"
+    );
+    let check = quote_spanned! {file.span()=>
+        ::core::assert!(
+            same(::core::file!(), #source_file) || same(ORIGINAL, #source),
+            #message
+        )
+    };
+    quote!({
+        const ORIGINAL: &::core::primitive::str = #original;
+        const fn same(a: &::core::primitive::str, b: &::core::primitive::str) -> bool {
+            let (a, b) = (a.as_bytes(), b.as_bytes());
+            let mut i = 0;
+            while i < a.len() && i < b.len() && a[i] == b[i] {
+                i += 1;
+            }
+            i == a.len() && i == b.len()
+        }
+        #[allow(long_running_const_eval)]
+        const _: () = #check;
+        #contents
+    })
 }
 
 /// Evaluates the expressions `include_str!` takes, which macros are given unexpanded.
