@@ -1,9 +1,14 @@
-// Icon: ion:eye
-// Slug: Access signals without subscribing to changes.
-// Description: Allows accessing signals without subscribing to their changes in expressions.
+// Icon: mdi:arrow
+// Slug: Sends fetch requests to the backend.
+// Description: Sends fetch requests to the backend and handles responses.
 
 import { action } from '@engine'
-import { DATASTAR_FETCH_EVENT } from '@engine/consts'
+import {
+  DATASTAR_FETCH_EVENT,
+  DOCUMENT,
+  HTMLInput,
+} from '@engine/consts'
+import { prepareScript } from '@engine/csp'
 import { filtered, startPeeking, stopPeeking } from '@engine/signals'
 import type {
   DatastarFetchEvent,
@@ -13,6 +18,8 @@ import type {
 } from '@engine/types'
 import { kebab } from '@utils/text'
 
+// Cheers: keyed by element, not by method and URL as upstream. Elements that share an action, such as
+// the rows of a list posting their own forms, must not abort each other's requests.
 const abortControllers = new WeakMap<HTMLOrSVG, AbortController>()
 const methodSupportsRequestBody = (method: string): boolean =>
   !['GET', 'DELETE'].includes(method)
@@ -46,17 +53,21 @@ const createHttpMethod = (
         requestCancellation instanceof AbortController
           ? requestCancellation
           : new AbortController()
-      if (requestCancellation === 'auto' || requestCancellation === 'cleanup') {
+      const cleanupName = `@${name}`
+      const cancelOnDisconnect = requestCancellation === 'cleanup'
+      let requestCleanup: (() => void) | undefined
+      if (requestCancellation === 'auto' || cancelOnDisconnect) {
         abortControllers.get(el)?.abort()
         abortControllers.set(el, controller)
       }
-      if (requestCancellation === 'cleanup') {
-        cleanups.get(`@${name}`)?.()
-        cleanups.set(`@${name}`, async () => {
+      if (cancelOnDisconnect) {
+        cleanups.get(cleanupName)?.()
+        requestCleanup = async () => {
           controller.abort()
           // wait one tick for FINISHED to fire
           await Promise.resolve()
-        })
+        }
+        cleanups.set(cleanupName, requestCleanup)
       }
 
       let cleanupFn = () => {}
@@ -66,39 +77,40 @@ const createHttpMethod = (
           throw error('FetchNoUrlProvided', { action })
         }
 
-        const initialHeaders: Record<string, any> = {
+        const headers: Record<string, any> = {
           Accept: 'text/event-stream, text/html, application/json',
           'Datastar-Request': true,
         }
         if (contentType === 'json' && methodSupportsRequestBody(method)) {
-          initialHeaders['Content-Type'] = 'application/json'
+          headers['Content-Type'] = 'application/json'
         }
-        const headers = Object.assign({}, initialHeaders, userHeaders)
+        Object.assign(headers, userHeaders)
 
         // We ignore the content-type header if using form data
         // if missing the boundary will be set automatically
 
         const req: FetchEventSourceInit = {
-          input: '',
+          input_: '',
           method,
           headers,
-          openWhenHidden,
-          retry,
-          retryInterval,
-          retryScaler,
-          retryMaxWait,
-          retryMaxCount,
+          openWhenHidden_: openWhenHidden,
+          retry_: retry,
+          retryInterval_: retryInterval,
+          retryScaler_: retryScaler,
+          retryMaxWait_: retryMaxWait,
+          retryMaxCount_: retryMaxCount,
           signal: controller.signal,
-          onopen: async (response: Response) => {
-            if (response.status >= 400)
+          onopen_: async (response: Response) => {
+            if (response.status >= 400) {
               dispatchFetch(ERROR, el, { status: response.status.toString() })
+            }
           },
-          onmessage: (evt) => {
-            if (!evt.event.startsWith('datastar')) return
-            const type = evt.event
+          onmessage_: (evt) => {
+            if (!evt.event_.startsWith('datastar')) return
+            const type = evt.event_
             const argsRawLines: Record<string, string[]> = {}
 
-            for (const line of evt.data.split('\n')) {
+            for (const line of evt.data_.split('\n')) {
               const i = line.indexOf(' ')
               const k = line.slice(0, i)
               const v = line.slice(i + 1)
@@ -109,10 +121,12 @@ const createHttpMethod = (
               Object.entries(argsRawLines).map(([k, v]) => [k, v.join('\n')]),
             )
 
-            dispatchFetch(type, el, argsRaw)
+            if (!cancelOnDisconnect || el.isConnected) {
+              dispatchFetch(type, el, argsRaw)
+            }
           },
-          onerror: (error) => {
-            if (isWrongContent(error)) {
+          onerror: (err) => {
+            if (isWrongContent(err)) {
               // don't retry if the content-type is wrong
               throw error('FetchExpectedTextEventStream', { url })
             }
@@ -120,7 +134,7 @@ const createHttpMethod = (
         }
 
         const buildFetchEventSourceInit = () => {
-          const urlInstance = new URL(url, document.baseURI)
+          const urlInstance = new URL(url, DOCUMENT.baseURI)
           const queryParams = new URLSearchParams(urlInstance.search)
           if (contentType === 'json') {
             startPeeking()
@@ -135,7 +149,7 @@ const createHttpMethod = (
             }
           } else if (contentType === 'form') {
             const formEl = (
-              selector ? document.querySelector(selector) : el.closest('form')
+              selector ? DOCUMENT.querySelector(selector) : el.closest('form')
             ) as HTMLFormElement
             if (!formEl) {
               throw error('FetchFormNotFound', { action, selector })
@@ -156,6 +170,8 @@ const createHttpMethod = (
               submitter = evt.submitter
             } else {
               // Prevent the form being submitted
+              // Cheers: a retry gets here again, and only the last listener would be removed.
+              cleanupFn()
               const preventDefault = (evt: Event) => evt.preventDefault()
               formEl.addEventListener('submit', preventDefault)
               cleanupFn = () => {
@@ -166,7 +182,7 @@ const createHttpMethod = (
             // Append the value of the form submitter if it is a valid submitter and has a name
             if (
               submitter instanceof HTMLButtonElement ||
-              (submitter instanceof HTMLInputElement &&
+              (submitter instanceof HTMLInput &&
                 submitter.type === 'submit')
             ) {
               const name = submitter.getAttribute('name')
@@ -182,11 +198,7 @@ const createHttpMethod = (
 
             const formParams = new URLSearchParams(formData as any)
             if (methodSupportsRequestBody(method)) {
-              if (multipart) {
-                req.body = formData
-              } else {
-                req.body = formParams
-              }
+              req.body = multipart ? formData : formParams
             } else {
               for (const [key, value] of formParams) {
                 queryParams.append(key, value)
@@ -196,17 +208,21 @@ const createHttpMethod = (
             throw error('FetchInvalidContentType', { action, contentType })
           }
           urlInstance.search = queryParams.toString()
-          req.input = urlInstance.toString()
+          req.input_ = urlInstance.toString()
           return req
         }
 
         dispatchFetch(STARTED, el, {})
 
         try {
-          await fetchEventSource(el, buildFetchEventSourceInit)
-        } catch (e: any) {
-          if (!isWrongContent(e)) {
-            throw error('FetchFailed', { method, url, error: e.message })
+          await fetchEventSource(
+            el,
+            buildFetchEventSourceInit,
+            cancelOnDisconnect,
+          )
+        } catch (err: any) {
+          if (!isWrongContent(err)) {
+            throw error('FetchFailed', { method, url, error: err.message })
           }
           // exit gracefully and do nothing if the content-type is wrong
           // this can happen if the client is sending a request
@@ -216,7 +232,9 @@ const createHttpMethod = (
       } finally {
         dispatchFetch(FINISHED, el, {})
         cleanupFn()
-        cleanups.delete(`@${name}`)
+        if (cleanups.get(cleanupName) === requestCleanup) {
+          cleanups.delete(cleanupName)
+        }
       }
     },
   })
@@ -225,6 +243,7 @@ createHttpMethod('get', 'GET', false)
 createHttpMethod('patch', 'PATCH')
 createHttpMethod('post', 'POST')
 createHttpMethod('put', 'PUT')
+createHttpMethod('query', 'QUERY')
 createHttpMethod('delete', 'DELETE')
 
 export const STARTED = 'started'
@@ -234,7 +253,7 @@ export const RETRYING = 'retrying'
 export const RETRIES_FAILED = 'retries-failed'
 
 const dispatchFetch = (type: string, el: HTMLOrSVG, argsRaw: WatcherArgs) =>
-  document.dispatchEvent(
+  DOCUMENT.dispatchEvent(
     new CustomEvent<DatastarFetchEvent>(DATASTAR_FETCH_EVENT, {
       detail: { type, el, argsRaw },
     }),
@@ -278,10 +297,10 @@ export type FetchArgs = {
  */
 
 interface EventSourceMessage {
-  id: string
-  event: string
-  data: string
-  retry?: number
+  id_: string
+  event_: string
+  data_: string
+  retry_?: number
 }
 
 /**
@@ -316,7 +335,10 @@ const getLines = (onLine: (line: Uint8Array, fieldLength: number) => void) => {
       fieldLength = -1
     } else {
       // we're still parsing the old line. Append the new bytes into buffer:
-      buffer = concat(buffer, arr)
+      const next = new Uint8Array(buffer.length + arr.length)
+      next.set(buffer)
+      next.set(arr, buffer.length)
+      buffer = next
     }
 
     const bufLength = buffer.length
@@ -390,19 +412,21 @@ const getMessages = (
 
       switch (field) {
         case 'data':
-          message.data = message.data ? `${message.data}\n${value}` : value
+          message.data_ = message.data_
+            ? `${message.data_}\n${value}`
+            : value
           break
         case 'event':
-          message.event = value
+          message.event_ = value
           break
         case 'id':
-          onId((message.id = value))
+          onId((message.id_ = value))
           break
         case 'retry': {
           const retry = +value
           if (!Number.isNaN(retry)) {
             // per spec, ignore non-integers
-            onRetry((message.retry = retry))
+            onRetry((message.retry_ = retry))
           }
           break
         }
@@ -411,68 +435,59 @@ const getMessages = (
   }
 }
 
-const concat = (a: Uint8Array, b: Uint8Array) => {
-  const res = new Uint8Array(a.length + b.length)
-  res.set(a)
-  res.set(b, a.length)
-  return res
-}
-
 const newMessage = (): EventSourceMessage => ({
   // data, event, and id must be initialized to empty strings:
   // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
   // retry should be initialized to undefined so we return a consistent shape
   // to the js engine all the time: https://mathiasbynens.be/notes/shapes-ics#takeaways
-  data: '',
-  event: '',
-  id: '',
-  retry: undefined,
+  data_: '',
+  event_: '',
+  id_: '',
+  retry_: undefined,
 })
 
 type FetchEventSourceInit =
   | (RequestInit & {
-      input: RequestInfo
+      input_: RequestInfo
       headers?: Record<string, string>
-      onopen?: (response: Response) => Promise<void>
-      onmessage?: (ev: EventSourceMessage) => void
-      onclose?: () => void
-      onerror?: (err: any) => number | null | undefined | void
-      openWhenHidden?: boolean
-      fetch?: typeof fetch
-      retry?: 'auto' | 'error' | 'always' | 'never'
-      retryInterval?: number
-      retryScaler?: number
-      retryMaxWait?: number
-      retryMaxCount?: number
-      responseOverrides?: ResponseOverrides
+      onopen_: (response: Response) => Promise<void>
+      onmessage_: (ev: EventSourceMessage) => void
+      onerror?: (err: any) => void
+      openWhenHidden_: boolean
+      retry_: 'auto' | 'error' | 'always' | 'never'
+      retryInterval_: number
+      retryScaler_: number
+      retryMaxWait_: number
+      retryMaxCount_: number
+      responseOverrides_?: ResponseOverrides
     })
   | undefined
 
 const fetchEventSource = (
   el: HTMLOrSVG,
   buildFetchEventSourceInit: () => FetchEventSourceInit,
+  cancelOnDisconnect: boolean,
 ): Promise<void> => {
   return new Promise<void>((resolve, reject) => {
     const fetchInit = buildFetchEventSourceInit()
     if (!fetchInit) {
+      // Cheers: finishes the request, which would otherwise keep its indicator on.
+      resolve()
       return
     }
     let {
-      input,
+      input_: input,
       signal: inputSignal,
       headers: inputHeaders,
-      onopen: inputOnOpen,
-      onmessage,
-      onclose,
-      onerror,
-      openWhenHidden,
-      fetch: inputFetch,
-      retry = 'auto',
-      retryInterval = 1_000,
-      retryScaler = 2,
-      retryMaxWait = 30_000,
-      retryMaxCount = 10,
-      responseOverrides,
+      onopen_: inputOnOpen,
+      onmessage_: onmessage,
+      openWhenHidden_: openWhenHidden,
+      retry_: retry,
+      retryInterval_: retryInterval,
+      retryScaler_: retryScaler,
+      retryMaxWait_: retryMaxWait,
+      retryMaxCount_: retryMaxCount,
+      responseOverrides_: responseOverrides,
       ...rest
     }: FetchEventSourceInit = fetchInit
 
@@ -482,62 +497,86 @@ const fetchEventSource = (
     }
 
     let curRequestController: AbortController
-    const onVisibilityChange = () => {
-      curRequestController.abort() // close existing request on every visibility change
-      if (!document.hidden) {
-        const currentFetchInit = buildFetchEventSourceInit()
-        if (!currentFetchInit) return
 
-        input = currentFetchInit.input
-        rest.body = currentFetchInit.body
-        create()
+    const rebuildAndRetry = () => {
+      // Cheers: finishes the request when its form is gone or no longer valid.
+      let currentFetchInit: FetchEventSourceInit
+      try {
+        currentFetchInit = buildFetchEventSourceInit()
+      } catch (err) {
+        dispose()
+        reject(err)
+        return
+      }
+      if (!currentFetchInit) {
+        dispose()
+        resolve()
+        return
+      }
+
+      input = currentFetchInit.input_
+      rest.body = currentFetchInit.body
+      create()
+    }
+
+    const onVisibilityChange = () => {
+      clearTimeout(retryTimer)
+      curRequestController.abort()
+      if (!DOCUMENT.hidden) {
+        rebuildAndRetry()
       }
     }
 
     if (!openWhenHidden) {
-      document.addEventListener('visibilitychange', onVisibilityChange)
+      DOCUMENT.addEventListener('visibilitychange', onVisibilityChange)
     }
 
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const dispose = () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+      DOCUMENT.removeEventListener('visibilitychange', onVisibilityChange)
       clearTimeout(retryTimer)
       curRequestController.abort()
     }
 
     // if the incoming signal aborts, dispose resources and resolve:
-    inputSignal?.addEventListener('abort', () => {
+    inputSignal!.addEventListener('abort', () => {
       dispose()
       resolve() // don't waste time constructing/logging errors
     })
 
-    const fetch = inputFetch || window.fetch
-    const onopen = inputOnOpen || (() => {})
+    const onopen = inputOnOpen
 
     let retries = 0
     let baseRetryInterval = retryInterval
+    let connectedAt: number | undefined
 
-    const retryRequest = (
-      interval = retryInterval,
-      argsRaw: WatcherArgs = {},
-    ): boolean => {
+    const retryRequest = () => {
+      // Cheers: a subscription that worked for a while starts over, so that it survives any number
+      // of drops. Other methods don't, as each retry may repeat what the server already did.
+      if (
+        rest.method === 'GET' &&
+        connectedAt !== undefined &&
+        performance.now() - connectedAt >= retryMaxWait
+      ) {
+        retries = 0
+        retryInterval = baseRetryInterval
+      }
       if (retries < retryMaxCount) {
-        dispatchFetch(RETRYING, el, argsRaw)
+        dispatchFetch(RETRYING, el, {})
         clearTimeout(retryTimer)
-        retryTimer = setTimeout(create, interval)
+        retryTimer = setTimeout(rebuildAndRetry, retryInterval)
         retries++
         // Prepare the interval for the next retry (exponential backoff)
         retryInterval = Math.min(retryInterval * retryScaler, retryMaxWait)
-        return true
       } else {
         dispatchFetch(RETRIES_FAILED, el, {})
         dispose()
         reject('Max retries reached.')
-        return false
       }
     }
 
     const create = async () => {
+      connectedAt = undefined
       curRequestController = new AbortController()
       const curRequestSignal = curRequestController.signal
       try {
@@ -567,8 +606,9 @@ const fetchEventSource = (
             }
             if (v) argsRaw[n] = v
           }
-
-          dispatchFetch(dispatchType, el, argsRaw)
+          if (!cancelOnDisconnect || el.isConnected) {
+            dispatchFetch(dispatchType, el, argsRaw)
+          }
           dispose()
           resolve()
         }
@@ -579,7 +619,6 @@ const fetchEventSource = (
         const isErrorStatus = status >= 400 && status < 600
 
         if (status !== 200) {
-          onclose?.()
           if (
             retry !== 'never' &&
             !isNoContentStatus &&
@@ -594,9 +633,7 @@ const fetchEventSource = (
           return
         }
 
-        // on successful connection, reset the retry logic
-        retries = 0
-        retryInterval = baseRetryInterval
+        connectedAt = performance.now()
 
         const ct = response.headers.get('Content-Type')
         if (ct?.includes('text/html')) {
@@ -625,7 +662,7 @@ const fetchEventSource = (
         }
 
         if (ct?.includes('text/javascript')) {
-          const script = document.createElement('script')
+          const script = DOCUMENT.createElement('script')
           const scriptAttributesHeader = response.headers.get(
             'datastar-script-attributes',
           )
@@ -637,8 +674,9 @@ const fetchEventSource = (
               script.setAttribute(name, value as string)
             }
           }
-          script.textContent = await response.text()
-          document.head.appendChild(script)
+          const content = await response.text()
+          prepareScript(script, content)
+          DOCUMENT.head.appendChild(script)
           dispose()
           resolve()
           return
@@ -664,8 +702,11 @@ const fetchEventSource = (
             ),
           ),
         )
+        if (inputSignal!.aborted || curRequestSignal.aborted) return
 
-        onclose?.()
+        // A completed SSE stream can restore the initial wait, but it does not
+        // start a new retry budget for this action.
+        retryInterval = baseRetryInterval
 
         if (retry === 'always' && !isRedirectStatus) {
           retryRequest()
@@ -676,18 +717,14 @@ const fetchEventSource = (
         resolve()
       } catch (err) {
         if (!curRequestSignal.aborted) {
-          // if we haven’t aborted the request ourselves:
+          if (retry === 'never') {
+            dispose()
+            reject(err)
+            return
+          }
           try {
-            // check if we need to retry:
-            const interval: any = onerror?.(err) || retryInterval
-            const message = err instanceof Error ? err.message : undefined
-            if (retryRequest(interval, message ? { message } : {})) {
-              console.error(
-                `Datastar failed to reach ${input.toString()} retrying in ${interval}ms.`,
-              )
-            }
+            retryRequest()
           } catch (innerErr) {
-            // we should not retry anymore:
             dispose()
             reject(innerErr)
           }

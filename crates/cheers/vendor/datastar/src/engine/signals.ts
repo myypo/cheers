@@ -1,4 +1,4 @@
-import { DATASTAR_SIGNAL_PATCH_EVENT } from '@engine/consts'
+import { DATASTAR_SIGNAL_PATCH_EVENT, DOCUMENT } from '@engine/consts'
 import type {
   Computed,
   Effect,
@@ -55,11 +55,11 @@ interface AlienEffect extends ReactiveNode {
 
 interface AlienComputed<T = unknown> extends ReactiveNode {
   value_?: T
-  getter(previousValue?: T): T
+  getter_(previousValue?: T): T
 }
 
 interface AlienSignal<T = unknown> extends ReactiveNode {
-  previousValue: T
+  previousValue_: T
   value_: T
 }
 
@@ -68,7 +68,7 @@ const queuedEffects: (AlienEffect | undefined)[] = []
 let batchDepth = 0
 let notifyIndex = 0
 let queuedEffectsLength = 0
-let prevSub: ReactiveNode | undefined
+let subStack: Stack<ReactiveNode | undefined> | undefined
 let activeSub: ReactiveNode | undefined
 let version = 0
 
@@ -84,32 +84,63 @@ export const endBatch = (): void => {
 }
 
 export const startPeeking = (sub?: ReactiveNode): void => {
-  prevSub = activeSub
+  subStack = {
+    value_: activeSub,
+    prev_: subStack,
+  }
   activeSub = sub
 }
 
 export const stopPeeking = (): void => {
-  activeSub = prevSub
-  prevSub = undefined
+  activeSub = subStack?.value_
+  subStack = subStack?.prev_
 }
 
+const reactiveNode = Symbol('reactiveNode')
+
 export const signal = <T>(initialValue?: T): Signal<T> => {
-  return signalOper.bind(0, {
-    previousValue: initialValue,
+  const node: AlienSignal<T | undefined> = {
+    previousValue_: initialValue,
     value_: initialValue,
     flags_: 1 satisfies ReactiveFlags.Mutable,
-  }) as Signal<T>
+  }
+  return Object.assign(signalOper.bind(0, node), {
+    [reactiveNode]: node,
+  }) as unknown as Signal<T>
 }
 
 const computedSymbol = Symbol('computed')
 export const computed = <T>(getter: (previousValue?: T) => T): Computed<T> => {
-  const c = computedOper.bind(0, {
+  const node: AlienComputed<T> = {
     flags_: 17 as ReactiveFlags.Mutable | ReactiveFlags.Dirty,
-    getter,
+    getter_: getter,
+  }
+  return Object.assign(computedOper.bind(0, node), {
+    [computedSymbol]: 1,
+    [reactiveNode]: node,
   }) as Computed<T>
-  // @ts-expect-error
-  c[computedSymbol] = 1
-  return c
+}
+
+// Replacing an accessor must wake its consumers so they subscribe to the new
+// accessor, even when its first value equals the previous value.
+const replaceAccessor = (
+  obj: Record<string, Signal<any>>,
+  prop: string,
+  value: Signal<any>,
+) => {
+  const previous = obj[prop]
+  obj[prop] = value
+  if (previous === value) return
+  const node = (previous as Signal<any> & { [reactiveNode]: ReactiveNode })[
+    reactiveNode
+  ]
+  const subs = node.subs_
+  if (!subs) return
+  propagate(subs)
+  for (let link: Link | undefined = subs; link; link = link.nextSub_) {
+    link.sub_.flags_ |= ReactiveFlags.Dirty
+  }
+  if (!batchDepth) flush()
 }
 
 export const effect = (fn: () => void): Effect => {
@@ -124,25 +155,49 @@ export const effect = (fn: () => void): Effect => {
   beginBatch()
   try {
     e.fn_()
+  } catch (error) {
+    // A failed initial run has no returned disposer; retire its subscriptions here.
+    effectOper(e)
+    throw error
   } finally {
-    endBatch()
-    stopPeeking()
+    try {
+      endBatch()
+    } finally {
+      stopPeeking()
+    }
   }
   return effectOper.bind(0, e)
 }
 
 const flush = () => {
-  while (notifyIndex < queuedEffectsLength) {
-    const effect = queuedEffects[notifyIndex]!
-    queuedEffects[notifyIndex++] = undefined
-    run(effect, (effect.flags_ &= ~EffectFlags.Queued))
+  let hasError = false
+  let firstError: unknown
+  // Keep each effect's endBatch() from recursively draining the queue.
+  beginBatch()
+  try {
+    while (notifyIndex < queuedEffectsLength) {
+      const effect = queuedEffects[notifyIndex]!
+      queuedEffects[notifyIndex++] = undefined
+      try {
+        run(effect, (effect.flags_ &= ~EffectFlags.Queued))
+      } catch (error) {
+        // Finish unrelated effects before propagating the first failure.
+        if (!hasError) {
+          hasError = true
+          firstError = error
+        }
+      }
+    }
+  } finally {
+    notifyIndex = 0
+    queuedEffectsLength = 0
+    batchDepth--
   }
-  notifyIndex = 0
-  queuedEffectsLength = 0
+  if (hasError) throw firstError
 }
 
 const update = (signal: AlienSignal | AlienComputed): boolean => {
-  if ('getter' in signal) {
+  if ('getter_' in signal) {
     return updateComputed(signal)
   }
   return updateSignal(signal, signal.value_)
@@ -153,7 +208,7 @@ const updateComputed = (c: AlienComputed): boolean => {
   startTracking(c)
   try {
     const oldValue = c.value_
-    return oldValue !== (c.value_ = c.getter(oldValue))
+    return oldValue !== (c.value_ = c.getter_(oldValue))
   } finally {
     stopPeeking()
     endTracking(c)
@@ -162,7 +217,7 @@ const updateComputed = (c: AlienComputed): boolean => {
 
 const updateSignal = <T>(s: AlienSignal<T>, value: T): boolean => {
   s.flags_ = 1 satisfies ReactiveFlags.Mutable
-  return s.previousValue !== (s.previousValue = value)
+  return s.previousValue_ !== (s.previousValue_ = value)
 }
 
 const notify = (e: AlienEffect): void => {
@@ -337,7 +392,7 @@ const unlink = (link: Link, sub = link.sub_): Link | undefined => {
   if (prevSub_) {
     prevSub_.nextSub_ = nextSub_
   } else if (!(dep_.subs_ = nextSub_)) {
-    if ('getter' in dep_) {
+    if ('getter_' in dep_) {
       let toRemove = dep_.deps_
       if (toRemove) {
         dep_.flags_ = 17 as ReactiveFlags.Mutable | ReactiveFlags.Dirty
@@ -345,7 +400,7 @@ const unlink = (link: Link, sub = link.sub_): Link | undefined => {
           toRemove = unlink(toRemove, dep_)
         } while (toRemove)
       }
-    } else if (!('previousValue' in dep_)) {
+    } else if (!('previousValue_' in dep_)) {
       effectOper(dep_ as AlienEffect)
     }
   }
@@ -608,13 +663,12 @@ const deep = (value: any, prefix: Path = []): any => {
         const path = [...prefix, prop]
         // special case for when setting length so we can make a diff patch
         if (isArr && prop === 'length') {
-          const diff = (deepObj[prop] as unknown as number) - newValue
+          const oldLength = deepObj[prop] as unknown as number
           deepObj[prop] = newValue
-          // manually make a diff patch for now, shouldnt have to do this when object diffing is
-          // implemented. see https://github.com/starfederation/datastar-dev/issues/274
-          if (diff > 0) {
+          // Setting an array’s length bypasses the `deleteProperty` trap, so manually patch removed indexes.
+          if (oldLength > newValue) {
             const patch: Record<string, any> = {}
-            for (let i = newValue; i < deepObj[prop]; i++) {
+            for (let i = newValue; i < oldLength; i++) {
               patch[i] = null
             }
             dispatch(prefix, patch)
@@ -623,9 +677,11 @@ const deep = (value: any, prefix: Path = []): any => {
         } else if (hasOwn(deepObj, prop)) {
           if (newValue == null) {
             delete deepObj[prop]
+            dispatch(path, null)
+            keys(keys() + 1)
             // if newValue is a computed set the computed directly instead of wrapping in signal
           } else if (hasOwn(newValue, computedSymbol)) {
-            deepObj[prop] = newValue
+            replaceAccessor(deepObj, prop, newValue)
             dispatch(path, '')
             // if prop changed after setting it then dispatch
           } else {
@@ -687,7 +743,7 @@ const dispatch = (path?: Path, value?: any) => {
   if (!batchDepth && currentPatch.length) {
     const detail = pathToObj(currentPatch)
     currentPatch.length = 0
-    document.dispatchEvent(
+    DOCUMENT.dispatchEvent(
       new CustomEvent<JSONPatch>(DATASTAR_SIGNAL_PATCH_EVENT, {
         detail,
       }),
@@ -706,7 +762,7 @@ export const mergePatch = (
         delete root[key]
       }
     } else {
-      mergeInner(patch[key], key, root, ifMissing)
+      mergeInner(patch[key], key, root, '', ifMissing)
     }
   }
   endBatch()
@@ -719,6 +775,7 @@ const mergeInner = (
   patch: any,
   target: string,
   targetParent: Record<string, any>,
+  prefix: string,
   ifMissing: boolean | undefined,
 ): void => {
   if (isPojo(patch)) {
@@ -737,7 +794,13 @@ const mergeInner = (
           delete targetParent[target][key]
         }
       } else {
-        mergeInner(patch[key], key, targetParent[target], ifMissing)
+        mergeInner(
+          patch[key],
+          key,
+          targetParent[target],
+          `${prefix + target}.`,
+          ifMissing,
+        )
       }
     }
   } else if (!(ifMissing && hasOwn(targetParent, target))) {
@@ -760,24 +823,22 @@ export const filtered = (
   const includeRe = toRegExp(include)
   const excludeRe = toRegExp(exclude)
   const paths: Paths = []
-  const stack: [any, Path][] = [[obj, []]]
 
-  while (stack.length) {
-    const [node, prefix] = stack.pop()!
-
+  const walk = (node: JSONPatch, prefix: Path = []) => {
     for (const key in node) {
       const path = [...prefix, key]
       if (isPojo(node[key])) {
-        stack.push([node[key], path])
+        walk(node[key], path)
       } else {
         const serialized = serializePath(path)
-        if (!includeRe.test(serialized) || excludeRe.test(serialized)) {
-          continue
+        if (includeRe.test(serialized) && !excludeRe.test(serialized)) {
+          paths.push([path, getPath(path)])
         }
-        paths.push([path, getPath(path)])
       }
     }
   }
+
+  walk(obj)
 
   return pathToObj(paths)
 }

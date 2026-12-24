@@ -30,8 +30,14 @@ export const updateLeaves = (
   }
 }
 
-const throwInvalidPath = (path: string, message: string, index: number): never => {
-  throw new Error(`Invalid path ${JSON.stringify(path)} at ${index}: ${message}`)
+const throwInvalidPath = (
+  path: string,
+  message: string,
+  index: number,
+): never => {
+  throw new Error(
+    `Invalid path ${JSON.stringify(path)} at ${index}: ${message}`,
+  )
 }
 
 const ROOT_SEGMENT_RE = /^[A-Za-z_\d][\w-]*/u
@@ -54,7 +60,7 @@ const parseQuotedSegment = (path: string, index: number): [string, number] => {
       const escaped = path[index]!
       switch (escaped) {
         case '\\':
-        case '\'':
+        case "'":
           value += escaped
           break
         case 'n':
@@ -119,7 +125,11 @@ export const parsePath = (path: string): Path => {
     }
 
     if (path[index + 1] !== "'") {
-      throwInvalidPath(path, 'expected a single-quoted bracket segment', index + 1)
+      throwInvalidPath(
+        path,
+        'expected a single-quoted bracket segment',
+        index + 1,
+      )
     }
 
     const [segment, nextIndex] = parseQuotedSegment(path, index + 1)

@@ -2,6 +2,7 @@
   "extends": "../../../vendor/datastar/tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
+    "rootDir": "../../..",
     "paths": {
       "@engine": ["../../../vendor/datastar/src/engine/engine.ts"],
       "@engine/*": ["../../../vendor/datastar/src/engine/*"],
@@ -11,6 +12,7 @@
     }
   },
   "include": [
+    "../../../vendor/datastar/src/globals.d.ts",
     "./datastar-entry.ts",
     "diagnose.ts",
     "form-submit-warning.ts",
