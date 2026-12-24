@@ -645,6 +645,20 @@ mod test {
     );
 
     test_default!(
+        unknown_macro_in_expression_keeps_colons_tight,
+        r#"
+        html! {
+            p { (json!({ "a": 1, b: { "c": [2] }, (d): std::f64::consts::PI })) }
+        }
+        "#,
+        r#"
+        html! {
+            p { (json!({ "a": 1, b: { "c": [2] }, (d): std::f64::consts::PI })) }
+        }
+        "#
+    );
+
+    test_default!(
         splices_block,
         r#"
         html!{p{({
