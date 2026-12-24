@@ -20,6 +20,7 @@ It keeps upstream's formatting, so that a diff against that tag shows only these
 - `engine/engine.ts` skips elements that have left the page, and attribute changes already applied,
   when it handles a batch of DOM changes. It also recognizes comments and regex literals in
   expressions.
+- `engine/csp.ts` applies the Trusted Types policy to attributes of patched elements and scripts.
 - `engine/consts.ts` defines `ALIAS`, which upstream's bundler does.
 - `plugins/actions/fetch.ts` aborts an earlier request from the same element rather than to the same
   URL, finishes a request that is answered with a script or whose form is missing or invalid, stops
@@ -28,4 +29,5 @@ It keeps upstream's formatting, so that a diff against that tag shows only these
 - `plugins/attributes/on.ts` still runs a delayed event when its element was only moved.
 - `plugins/attributes/bind.ts` clears an incomplete entry when its signal is emptied.
 - `plugins/watchers/patchElements.ts` reports patches that match nothing, unless they are optional,
-  and executes only the scripts a patch brings, not those already on the page.
+  runs each script a patch brings once and none that is already on the page, and updates templates
+  in otherwise unchanged elements.

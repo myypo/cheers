@@ -9,7 +9,7 @@ import {
   DOCUMENT,
   HTMLInput,
 } from '@engine/consts'
-import { createHTML, prepareScript } from '@engine/csp'
+import { createHTML, prepareScript, setAttribute } from '@engine/csp'
 import type { WatcherArgsValue, WatcherContext } from '@engine/types'
 import { isHTMLOrSVG } from '@utils/dom'
 import { aliasify, isStringTrue } from '@utils/text'
@@ -163,12 +163,6 @@ const onPatchElements = (
     }
   }
 
-  // Cheers: the browser has handled every script on the page, and has blocked those without the
-  // nonce, so only the ones this patch brings are to be executed.
-  for (const script of DOCUMENT.querySelectorAll('script')) {
-    scripts.add(script)
-  }
-
   if (!selector && (mode === 'outer' || mode === 'replace')) {
     const children = Array.from(newContent.children)
     for (const child of children) {
@@ -221,24 +215,29 @@ const onPatchElements = (
   }
 }
 
-const scripts = new WeakSet<HTMLScriptElement>()
+// Cheers: a script the patch brings, with the nonce of the page.
+const copyScript = (old: HTMLScriptElement): HTMLScriptElement => {
+  const script = DOCUMENT.createElement('script')
+  for (const { name, value } of old.attributes) {
+    setAttribute(script, name, value)
+  }
+  prepareScript(script, old.text)
+  return script
+}
 
-const execute = (target: Element): void => {
-  const elScripts =
-    target instanceof HTMLScriptElement
-      ? [target]
-      : target.querySelectorAll('script')
-  for (const old of elScripts) {
-    if (!scripts.has(old)) {
-      const script = DOCUMENT.createElement('script')
-      for (const { name, value } of old.attributes) {
-        script.setAttribute(name, value)
+const replaceScripts = (
+  node: Node,
+  replacement: (script: HTMLScriptElement) => Node,
+): Node => {
+  if (node instanceof HTMLScriptElement) return replacement(node)
+  if (node instanceof Element || node instanceof DocumentFragment) {
+    for (const script of node.querySelectorAll('script')) {
+      if (script instanceof HTMLScriptElement) {
+        script.replaceWith(replacement(script))
       }
-      prepareScript(script, old.text)
-      old.replaceWith(script)
-      scripts.add(script)
     }
   }
+  return node
 }
 
 const applyPatchMode = (
@@ -252,8 +251,10 @@ const applyPatchMode = (
     if (consume && used) {
       break
     }
-    const nextNode = consume ? element : (element.cloneNode(true) as Element)
-    execute(nextNode as Element)
+    const nextNode = replaceScripts(
+      consume ? element : element.cloneNode(true),
+      copyScript,
+    )
     // @ts-expect-error - calling dynamic method path on DOM element
     target[action](nextNode)
     used = true
@@ -284,7 +285,6 @@ const applyToTargets = (
             ? element
             : (element.cloneNode(true) as Element)
           morph(target, nextNode, mode)
-          execute(target)
           const scopeHost = target.closest('[data-scope-children]')
           if (scopeHost) {
             scopeHost.dispatchEvent(
@@ -313,6 +313,7 @@ type MorphContext = {
   idElements: Map<string, Element>
   persistentIds: Set<string>
   pantry: HTMLDivElement
+  scripts: Map<Comment, HTMLScriptElement>
   ownContentRoot?: Element | ShadowRoot
 }
 const morphOwnership = new WeakMap<Element, boolean | 'children'>()
@@ -368,12 +369,16 @@ export const morph = (
 
   const normalizedElt = DOCUMENT.createElement('div')
   normalizedElt.append(newContent)
+  // Cheers: runs new scripts once, after the morph. Inserting them would run them right away, or
+  // have them blocked for not having the nonce, so comments take their places until then.
+  const scripts = new Map<Comment, HTMLScriptElement>()
   const outerCtx = ctx
   ctx = {
     idMap: new Map(),
     idElements: new Map(),
     persistentIds: new Set(),
     pantry: DOCUMENT.createElement('div'),
+    scripts,
     ownContentRoot: ownContent ? oldElt : undefined,
   }
   ctx.pantry.hidden = true
@@ -432,6 +437,10 @@ export const morph = (
   } finally {
     ctx.pantry.remove()
     ctx = outerCtx
+  }
+
+  for (const [placeholder, script] of scripts) {
+    placeholder.replaceWith(script)
   }
 }
 
@@ -522,7 +531,14 @@ const morphChildren = (
       insertionPoint = newEmptyChild.nextSibling
     } else {
       // optimization: no id state to preserve so we can just insert a clone of the newChild and its descendants
-      const newClonedChild = DOCUMENT.importNode(newChild, true) // importNode to not mutate newParent
+      const newClonedChild = replaceScripts(
+        DOCUMENT.importNode(newChild, true), // importNode to not mutate newParent
+        (script) => {
+          const placeholder = DOCUMENT.createComment('')
+          ctx.scripts.set(placeholder, copyScript(script))
+          return placeholder
+        },
+      )
       oldParent.insertBefore(newClonedChild, insertionPoint)
       insertionPoint = newClonedChild.nextSibling
     }
@@ -764,7 +780,7 @@ const morphNode = (
         oldElt.getAttribute(name) !== value &&
         !preserveAttrs.includes(name)
       ) {
-        oldElt.setAttribute(name, value)
+        setAttribute(oldElt, name, value)
       }
     }
 
@@ -797,8 +813,13 @@ const morphNode = (
       oldElt instanceof HTMLTemplateElement &&
       newElt instanceof HTMLTemplateElement
     ) {
-      oldElt.innerHTML = createHTML(newElt.innerHTML)
-    } else if (!oldElt.isEqualNode(newElt)) {
+      const html = newElt.innerHTML
+      if (oldElt.innerHTML !== html) oldElt.innerHTML = createHTML(html)
+    } else if (
+      !oldElt.isEqualNode(newElt) ||
+      // Cheers: `isEqualNode` ignores the content of templates.
+      newElt.querySelector('template')
+    ) {
       morphChildren(oldElt, newElt)
     }
 

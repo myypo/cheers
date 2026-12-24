@@ -79,10 +79,7 @@ const SUBSECOND_LIVE_RELOAD: &str = r#"
         signal: controller.signal
       });
       if (!response.ok) throw new Error("app returned HTTP " + response.status);
-      const html = await response.text();
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      window.__cheersSettleSsrStreams(doc);
-      return doc;
+      return window.__cheersParseDocument(await response.text());
     } catch (error) {
       if (error && error.name === "AbortError") {
         const timeoutError = new Error("timed out waiting for rebuilt HTML");
