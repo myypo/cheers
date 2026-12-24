@@ -1,29 +1,29 @@
 error: HTML markup cannot appear in JavaScript source, such as a `script` body or `js_script!`. Write the JavaScript as string literals and `(values)`.
-  --> tests/ui/markup_in_script.rs:16:13
+  --> tests/ui/markup_in_script.rs:18:13
    |
-16 |             b { "bold" }
+18 |             b { "bold" }
    |             ^
 
 error: HTML markup cannot appear in JavaScript source, such as a `script` body or `js_script!`. Write the JavaScript as string literals and `(values)`.
-  --> tests/ui/markup_in_script.rs:17:13
+  --> tests/ui/markup_in_script.rs:19:13
    |
-17 |             Greeting;
+19 |             Greeting;
    |             ^^^^^^^^
 
 error: `@async` streams HTML, so it cannot appear in attribute values, JavaScript source (a `script` body or `js_script!`) or a `style` body.
-  --> tests/ui/markup_in_script.rs:18:14
+  --> tests/ui/markup_in_script.rs:20:14
    |
-18 |             @async {
+20 |             @async {
    |              ^^^^^
 
 error: `@async` streams HTML, so it cannot appear in attribute values, JavaScript source (a `script` body or `js_script!`) or a `style` body.
-  --> tests/ui/markup_in_script.rs:26:10
+  --> tests/ui/markup_in_script.rs:28:10
    |
-26 |         @async { "later" } @else { div {} }
+28 |         @async { "later" } @else {
    |          ^^^^^
 
 error: `@async` streams HTML, so it cannot appear in attribute values, JavaScript source (a `script` body or `js_script!`) or a `style` body.
-  --> tests/ui/markup_in_script.rs:29:10
+  --> tests/ui/markup_in_script.rs:33:10
    |
-29 |         @async { script { "a" } } @else { div {} }
+33 |         @async {
    |          ^^^^^

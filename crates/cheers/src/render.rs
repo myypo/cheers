@@ -181,7 +181,7 @@ macro_rules! const_precise_live_drops_hack {
 }
 pub(crate) use const_precise_live_drops_hack;
 
-/// The buffer used for rendering output in a specific [`Context`].
+/// The buffer used for rendering output in the context `C`, such as [`Element`].
 ///
 /// This is a wrapper around [`String`] that prevents accidental XSS
 /// vulnerabilities by disallowing direct rendering of raw output into the

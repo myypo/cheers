@@ -51,7 +51,9 @@ where
             html! {
                 Doctype;
                 html lang="en" {
-                    head { title { "Vault" } }
+                    head {
+                        title { "Vault" }
+                    }
                     body {
                         @for (label, props) in &buttons {
                             button type="button" !on:click((TrackAction(props))) { (label) }
@@ -71,8 +73,12 @@ where
                     html! {
                         Doctype;
                         html lang="en" {
-                            head { title { "Left" } }
-                            body { Scripts; }
+                            head {
+                                title { "Left" }
+                            }
+                            body {
+                                Scripts;
+                            }
                         }
                     }
                 }),

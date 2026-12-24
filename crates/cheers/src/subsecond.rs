@@ -90,7 +90,7 @@ where
 
 /// The app's latest router, created by [`router`].
 ///
-/// Pass it to [`axum::serve`], or call [`axum::ServiceExt`] methods on it. Routes, fallbacks and
+/// Pass it to [`axum::serve()`], or call [`axum::ServiceExt`] methods on it. Routes, fallbacks and
 /// layers belong in the function that builds the router.
 #[derive(Clone)]
 pub struct HotRouter(

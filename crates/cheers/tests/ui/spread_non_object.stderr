@@ -1,8 +1,8 @@
 error[E0277]: `str` cannot be spread with `..`
- --> tests/ui/spread_non_object.rs:5:36
+ --> tests/ui/spread_non_object.rs:6:24
   |
-5 |     let _ = html! { button !attr(..label) {} };
-  |                                    ^^^^^ not a `datastar_object!` value
+6 |         button !attr(..label) {}
+  |                        ^^^^^ not a `datastar_object!` value
   |
   = help: the trait `Spread` is not implemented for `str`
   = note: build the entries with `datastar_object! { .. }` and spread that

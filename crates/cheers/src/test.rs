@@ -94,10 +94,10 @@ pub struct App {
     hooks: Arc<hooks::Hooks>,
 }
 
-/// Environment variable used by [`chrome`] to locate WebDriver.
+/// Environment variable naming the URL of the WebDriver that [`App`] connects to.
 pub const WEBDRIVER_URL_ENV: &str = "WEBDRIVER_URL";
 
-/// Environment variable used by [`chrome`] to locate the Chrome/Chromium binary.
+/// Environment variable naming the Chrome/Chromium binary that [`App`] starts.
 pub const CHROME_BIN_ENV: &str = "CHROME_BIN";
 
 /// Environment variable naming an absolute directory in which [`App`]s keep Chromium browsers
@@ -263,9 +263,9 @@ impl App {
 
     /// Run a browser test and always shut down the browser and server afterwards.
     ///
-    /// This avoids the common pattern of manually storing the test result, calling
-    /// [`shutdown`](Self::shutdown), then re-raising the result. If the test body
-    /// panics, `run` performs best-effort shutdown and then resumes the panic.
+    /// This avoids the common pattern of manually storing the test result, shutting down, then
+    /// re-raising the result. If the test body panics, `run` performs best-effort shutdown and
+    /// then resumes the panic.
     ///
     /// # Panics
     ///
@@ -418,21 +418,27 @@ impl Session {
     ///
     /// WebDriver returns once the document has loaded, but Datastar applies attributes in a
     /// later task, so input sent right after a plain navigation can reach the page before its
-    /// handlers exist. This shadows [`thirtyfour::WebDriver::goto`].
+    /// handlers exist. This shadows [`thirtyfour`'s `goto`][goto].
+    ///
+    /// [goto]: thirtyfour::session::handle::SessionHandle::goto
     pub async fn goto(&self, url: impl IntoArcStr) -> WebDriverResult<()> {
         self.driver.goto(url).await?;
         self.wait_for_datastar().await
     }
 
-    /// Open a tab without switching to it. This shadows [`thirtyfour::WebDriver::new_tab`], which
+    /// Open a tab without switching to it. This shadows [`thirtyfour`'s `new_tab`][new_tab], which
     /// in a browser from [`BROWSER_POOL_ENV`] opens it outside the session's cookies and storage.
+    ///
+    /// [new_tab]: thirtyfour::session::handle::SessionHandle::new_tab
     pub async fn new_tab(&self) -> WebDriverResult<WindowHandle> {
         self.open_window(false).await
     }
 
-    /// Open a window without switching to it. This shadows [`thirtyfour::WebDriver::new_window`],
-    /// which in a browser from [`BROWSER_POOL_ENV`] opens it outside the session's cookies and
-    /// storage.
+    /// Open a window without switching to it. This shadows
+    /// [`thirtyfour`'s `new_window`][new_window], which in a browser from [`BROWSER_POOL_ENV`]
+    /// opens it outside the session's cookies and storage.
+    ///
+    /// [new_window]: thirtyfour::session::handle::SessionHandle::new_window
     pub async fn new_window(&self) -> WebDriverResult<WindowHandle> {
         self.open_window(true).await
     }

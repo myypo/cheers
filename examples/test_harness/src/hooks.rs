@@ -70,7 +70,9 @@ fn save_app(saves: Saves) -> Router {
                     html! {
                         Doctype;
                         html lang="en" {
-                            head { title { "Save" } }
+                            head {
+                                title { "Save" }
+                            }
                             body {
                                 Status text="unsaved";
                                 SaveButton;
@@ -203,7 +205,9 @@ async fn tracked_items_are_captured_as_the_ingest_route_answers_them() {
                     html! {
                         Doctype;
                         html lang="en" {
-                            head { title { "Vault" } }
+                            head {
+                                title { "Vault" }
+                            }
                             body {
                                 button
                                     type="button"

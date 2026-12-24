@@ -1759,7 +1759,7 @@ async fn async_can_use_if_let_and_match_bindings() {
                 div { "count " (n) }
             } @else {
                 p { "Loading count" }
-            },
+            }
             _ => {}
         }
     })
@@ -2606,11 +2606,7 @@ fn data_signals_merge_signals_sharing_a_root() {
     let first_loaded = Row::signal_loaded("x.y".to_owned());
     let second_open = Row::signal_open("z".to_owned());
     let dynamic = html! {
-        div !signals(
-            (@&first_open): true,
-            (@&second_open): false,
-            (@&first_loaded): false,
-        ) {}
+        div !signals((@&first_open): true, (@&second_open): false, (@&first_loaded): false) {}
     }
     .render();
     assert_eq!(
@@ -2640,13 +2636,11 @@ fn data_signals_and_computed_merge_repeated_attributes_on_one_element() {
     let d = Pair::signal_d();
 
     let rendered = html! {
-        div
-            !signals((@&a): 1)
+        div !signals((@&a): 1)
             !computed((@&c): { "1" })
             !signals[ifmissing]((@&a): 3)
             !signals((@&b): 2)
-            !computed((@&d): { "2" })
-        {}
+            !computed((@&d): { "2" }) {}
     }
     .render();
     assert_eq!(
@@ -2657,7 +2651,10 @@ fn data_signals_and_computed_merge_repeated_attributes_on_one_element() {
 
 #[test]
 fn data_computed_without_entries_renders_nothing() {
-    let rendered = html! { div !computed() {} }.render();
+    let rendered = html! {
+        div !computed() {}
+    }
+    .render();
     assert_eq!(rendered.as_inner(), "<div></div>");
 }
 
@@ -2697,7 +2694,9 @@ fn option_renders_nothing_for_none_in_html_and_attributes() {
 
 #[test]
 fn optional_datastar_fragment_renders_through_ok_or_unit() {
-    let guard = datastar_source! { "confirm('Sure?') && " };
+    let guard = datastar_source! {
+        "confirm('Sure?') && "
+    };
     let render = |guard: Option<_>| {
         html! {
             button !on:click({ (guard.ok_or(())) "@post('/x')" }) {}
@@ -3127,15 +3126,39 @@ fn script_body_literals_cannot_close_script_element() {
 fn script_body_cannot_close_script_element_across_dynamic_parts() {
     let negative = -1;
     let ready = true;
-    let tail = js_script! { "ipt>" };
+    let tail = js_script! {
+        "ipt>"
+    };
     let empty = js_script! {};
 
     let rendered = [
-        html! { script { "</scr" (empty) "ipt>" } }.render(),
-        html! { script { "</scr" @let _x = 1; "ipt>" } }.render(),
-        html! { script { "<" @if ready { "/script>" } } }.render(),
-        html! { script { "x <!-" (negative) } }.render(),
-        html! { script { "</scr" (tail) } }.render(),
+        html! {
+            script { "</scr" (empty) "ipt>" }
+        }
+        .render(),
+        html! {
+            script {
+                "</scr"
+                @let _x = 1;
+                "ipt>"
+            }
+        }
+        .render(),
+        html! {
+            script {
+                "<"
+                @if ready { "/script>" }
+            }
+        }
+        .render(),
+        html! {
+            script { "x <!-" (negative) }
+        }
+        .render(),
+        html! {
+            script { "</scr" (tail) }
+        }
+        .render(),
     ]
     .map(|rendered| rendered.into_inner());
 
@@ -3154,7 +3177,11 @@ fn script_body_cannot_close_script_element_across_dynamic_parts() {
 #[test]
 fn execute_script_cannot_close_script_element_across_dynamic_parts() {
     let empty = js_script! {};
-    let script = ExecuteScript::new(js_script! { "</scr" (empty) "ipt>" });
+    let script = ExecuteScript::new(js_script! {
+        "</scr"
+        (empty)
+        "ipt>"
+    });
 
     let response = script.into_response();
     let body = futures::executor::block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
@@ -3211,7 +3238,11 @@ fn script_body_literals_cannot_close_script_element_across_literals() {
 #[test]
 fn script_body_accepts_js_script() {
     let url = "/done?a=1&b=</script>";
-    let script = js_script! { "window.location.assign(" url ");" };
+    let script = js_script! {
+        "window.location.assign("
+        url
+        ");"
+    };
 
     let rendered = html! {
         script type="module" { (script) }
@@ -3233,7 +3264,11 @@ fn script_body_interpolates_values_as_javascript() {
 
     let rendered = html! {
         script {
-            "greet(" (name) ", " (count) ");"
+            "greet("
+            (name)
+            ", "
+            (count)
+            ");"
             @if ready { " start();" }
         }
     }
@@ -3278,17 +3313,18 @@ fn script_body_is_javascript_for_javascript_types() {
     let rendered = html! {
         script type="module" { "greet(" (name) ");" }
         script type=" Text/JavaScript " { "a && b" }
-        r#script { "a && b" }
     }
     .render()
     .into_inner();
+    #[rustfmt::skip] // `cargo cheers fmt` drops the `r#`.
+    let raw_name = html! { r#script { "a && b" } }.render().into_inner();
 
     assert_eq!(
         rendered,
         "<script type=\"module\">greet('Ferris');</script>\
-         <script type=\" Text/JavaScript \">a && b</script>\
-         <script>a && b</script>"
+         <script type=\" Text/JavaScript \">a && b</script>"
     );
+    assert_eq!(raw_name, "<script>a && b</script>");
 }
 
 #[test]
@@ -3313,7 +3349,9 @@ fn script_body_of_a_data_block_stays_markup() {
 #[test]
 fn script_body_in_svg_stays_markup() {
     let rendered = html! {
-        svg { script { "a < b" } }
+        svg {
+            script { "a < b" }
+        }
     }
     .render()
     .into_inner();
@@ -3355,7 +3393,9 @@ fn style_body_cannot_close_an_enclosing_raw_text_element() {
     let css = RawStyle::dangerously_create("a{}</noscript><img src=x onerror=alert(1)>");
 
     let rendered = html! {
-        noscript { style { (css) "b{background:url(a</*c*/)}" } }
+        noscript {
+            style { (css) "b{background:url(a</*c*/)}" }
+        }
     }
     .render()
     .into_inner();
@@ -3374,9 +3414,25 @@ fn style_body_cannot_close_style_element_across_dynamic_parts() {
     let tail = RawStyle::dangerously_create("yle>");
 
     let rendered = [
-        html! { style { "</st" @let _x = 1; "yle>" } }.render(),
-        html! { style { "<" @if ready { "/style>" } } }.render(),
-        html! { style { "</st" (tail) } }.render(),
+        html! {
+            style {
+                "</st"
+                @let _x = 1;
+                "yle>"
+            }
+        }
+        .render(),
+        html! {
+            style {
+                "<"
+                @if ready { "/style>" }
+            }
+        }
+        .render(),
+        html! {
+            style { "</st" (tail) }
+        }
+        .render(),
     ]
     .map(|rendered| rendered.into_inner());
 
@@ -3439,8 +3495,18 @@ fn style_body_interpolates_css_values() {
 
     let rendered = html! {
         style {
-            "#" (id) " ." (CssIdent(class)) "::before { content: " (CssString(label)) "; }"
-            ".grid { width: " (width) "rem; columns: " (columns) "; }"
+            "#"
+            (id)
+            " ."
+            (CssIdent(class))
+            "::before { content: "
+            (CssString(label))
+            "; }"
+            ".grid { width: "
+            (width)
+            "rem; columns: "
+            (columns)
+            "; }"
         }
     }
     .render()
@@ -3456,7 +3522,9 @@ fn style_body_interpolates_css_values() {
 #[test]
 fn style_body_in_svg_stays_markup() {
     let rendered = html! {
-        svg { style { "a > b {}" } }
+        svg {
+            style { "a > b {}" }
+        }
     }
     .render()
     .into_inner();

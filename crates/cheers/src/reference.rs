@@ -123,7 +123,7 @@ impl Render<StyleSource> for ElementId {
 ///   prefixed with `_`, so Datastar omits them from JSON request payloads. Use
 ///   `#[signal(global)]` for payload-sent signals.
 /// - For ad-hoc client-only state defined inside a component method, acquire it with
-///   [`scoped_signal!`](crate::scoped_signal).
+///   [`scoped_signal!`](crate::macros::scoped_signal).
 /// - Outside the component that defines the signal, acquire it through the generated associated
 ///   functions such as `YourComponent::signal_name(...)`.
 ///
