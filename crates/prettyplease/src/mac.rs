@@ -181,7 +181,9 @@ impl Printer {
                 }
                 (_, Token::Literal(lit)) if lit.to_string().ends_with('.') => (state != Dot, Other),
                 (_, Token::Literal(_)) => (state != Dot, Ident),
-                (_, Token::Punct(',' | ';', _)) => (false, Other),
+                (_, Token::Punct(',' | ';', _) | Token::Punct(':', Spacing::Alone)) => {
+                    (false, Other)
+                }
                 (_, Token::Punct('.', _)) if !matcher => (state != Ident && state != Delim, Dot),
                 (_, Token::Punct(':', Spacing::Joint)) => {
                     (state != Ident && state != DollarCrate, Colon)

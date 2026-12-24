@@ -5,7 +5,9 @@ struct Greeting;
 
 impl Render for Greeting {
     fn render_to(&self, buffer: &mut Buffer<Element>) {
-        html! { p { "hi" } }.render_to(buffer);
+        html! {
+            p { "hi" }
+        }.render_to(buffer);
     }
 }
 
@@ -23,9 +25,15 @@ fn main() {
         }
     };
     let _ = js_script! {
-        @async { "later" } @else { div {} }
+        @async { "later" } @else {
+            div {}
+        }
     };
     let _ = datastar_source! {
-        @async { script { "a" } } @else { div {} }
+        @async {
+            script { "a" }
+        } @else {
+            div {}
+        }
     };
 }

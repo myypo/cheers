@@ -1,11 +1,11 @@
 error: `..` takes a `datastar_object!` value, such as `..busy` or `..(@&busy)`, and cannot be conditional
- --> tests/ui/conditional_spread.rs:6:36
+ --> tests/ui/conditional_spread.rs:7:24
   |
-6 |     let _ = html! { button !attr(..@if show { (busy) }) {} };
-  |                                    ^
+7 |         button !attr(..@if show { (busy) }) {}
+  |                        ^
 
 error: wrap a borrowed spread in parentheses: `..(@&busy)`
- --> tests/ui/conditional_spread.rs:7:36
-  |
-7 |     let _ = html! { button !attr(..@&busy) {} };
-  |                                    ^
+  --> tests/ui/conditional_spread.rs:10:24
+   |
+10 |         button !attr(..@&busy) {}
+   |                        ^

@@ -102,7 +102,11 @@ fn varies_on_datastar(headers: &HeaderMap) -> bool {
 /// scroll, where an HTTP redirect loads the page again.
 fn navigate(location: &str, request_url: &str) -> ExecuteScript {
     ExecuteScript::new(js_script! {
-        "const url = new URL(" location ", new URL(" request_url ", window.location.href));"
+        "const url = new URL("
+        location
+        ", new URL("
+        request_url
+        ", window.location.href));"
         "if (url.protocol === 'http:' || url.protocol === 'https:') {"
         "if (url.href.split('#')[0] === window.location.href.split('#')[0]) {"
         "window.history.replaceState(null, '', url.href);"

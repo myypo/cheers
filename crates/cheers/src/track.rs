@@ -177,7 +177,7 @@ pub struct Context {
 }
 
 /// The type of navigation that occurred to reach the current page.
-/// https://developer.mozilla.org/en-US/docs/Web/API/PerformanceNavigationTiming/type#value
+/// <https://developer.mozilla.org/en-US/docs/Web/API/PerformanceNavigationTiming/type#value>
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavigationType {

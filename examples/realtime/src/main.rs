@@ -446,7 +446,9 @@ mod tests {
 
     #[action(POST)]
     async fn mark_script_ran() -> ExecuteScript {
-        ExecuteScript::new(js_script! { "window.scriptRan = true" })
+        ExecuteScript::new(js_script! {
+            "window.scriptRan = true"
+        })
     }
 
     #[tokio::test]
@@ -1084,7 +1086,9 @@ window.setTimeout = (callback, delay, ...args) =>
                 id: 3,
                 text: "patched",
             })
-            .element(html! { p { "stray" } })
+            .element(html! {
+                p { "stray" }
+            })
     }
 
     #[action(POST)]

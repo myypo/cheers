@@ -5,7 +5,9 @@ struct Greeting;
 
 impl Render for Greeting {
     fn render_to(&self, buffer: &mut Buffer<Element>) {
-        html! { p { "hi" } }.render_to(buffer);
+        html! {
+            p { "hi" }
+        }.render_to(buffer);
     }
 }
 
