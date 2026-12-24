@@ -65,11 +65,14 @@ impl AsyncKey {
     #[inline]
     pub fn write_script(&self, out: &mut String) {
         match self {
-            Self::Static(key) => out.push_str(key.script),
-            Self::Dynamic(key) => {
+            Self::Static(key) if crate::csp::nonce().is_none() => out.push_str(key.script),
+            _ => {
+                let key = self.as_str();
                 out.push_str("</template><script data-ssr=\"");
                 out.push_str(key);
-                out.push_str("-s\">__ssrStream('");
+                out.push_str("-s\"");
+                out.push_str(&crate::csp::nonce_attribute());
+                out.push_str(">__ssrStream('");
                 out.push_str(key);
                 out.push_str("')</script>");
             }

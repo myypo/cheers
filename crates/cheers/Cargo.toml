@@ -21,6 +21,7 @@ ignored = ["async-compression", "walkdir"]
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
+getrandom.workspace = true
 html-escape.workspace = true
 cssparser.workspace = true
 headers.workspace = true

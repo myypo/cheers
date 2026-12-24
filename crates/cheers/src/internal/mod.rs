@@ -11,6 +11,7 @@ pub use inventory;
 pub use serde;
 
 pub use crate::{
+    csp::__push_nonce_attribute,
     datastar_object::__spread,
     reference::FormComponent,
     render::{__escape_script_body, __escape_style_body},

@@ -547,6 +547,13 @@ impl Generate for Element {
             });
         }
 
+        if self.name.name() == "script"
+            && g.in_element_context()
+            && !self.has_regular_attribute("nonce")
+        {
+            g.push_nonce_attribute();
+        }
+
         // The HTML parser reads these bodies as raw text up to the end tag, and decodes no
         // character references there.
         let raw_text = if flavour != NodeFlavour::Html {
@@ -610,15 +617,10 @@ impl Element {
         }
     }
 
-    #[cfg(feature = "pi-extension")]
     fn has_regular_attribute(&self, name: &str) -> bool {
-        self.attrs.iter().any(|attr| {
-            matches!(
-                attr,
-                Attribute::Regular { name: attr_name, .. }
-                if attr_name.literals().into_iter().map(|l| l.value()).collect::<String>() == name
-            )
-        })
+        self.attrs.iter().any(
+            |attr| matches!(attr, Attribute::Regular { name: attr_name, .. } if attr_name.is(name)),
+        )
     }
 
     /// Folds repeated `!signals(...)` / `!computed(...)` attributes with the same name into the
