@@ -3797,6 +3797,59 @@ fn signal_named_like_a_constant_in_scope_deserializes() {
 }
 
 #[test]
+fn constants_named_like_generated_parameters_do_not_clash() {
+    #[expect(non_upper_case_globals, dead_code)]
+    const serializer: u8 = 1;
+    #[expect(non_upper_case_globals, dead_code)]
+    const deserializer: u8 = 1;
+
+    #[derive(Cheers)]
+    #[signal(global, open: bool)]
+    #[expect(dead_code)]
+    struct Dialog;
+
+    let json = r#"{"dialog":{"open":true}}"#;
+    let got: DialogSignalsJson =
+        serde_json::from_str(json).expect("signals JSON should deserialize");
+    assert_eq!(
+        serde_json::to_string(&got).expect("signals JSON should serialize"),
+        json
+    );
+}
+
+#[test]
+fn recursive_signals_round_trip() {
+    #[derive(Cheers)]
+    #[signal(global, label: String)]
+    #[signal(global, children: Vec<NodeSignalsJsonNested>)]
+    #[expect(dead_code)]
+    struct Node;
+
+    #[derive(Cheers)]
+    #[signal(global, value: T)]
+    #[signal(global, children: Vec<TreeSignalsJsonNested<T>>)]
+    #[expect(dead_code)]
+    struct Tree<T> {
+        value: T,
+    }
+
+    let json = r#"{"node":{"label":"a","children":[{"label":"b","children":[]}]}}"#;
+    let got: NodeSignalsJson = serde_json::from_str(json).expect("signals JSON should deserialize");
+    assert_eq!(
+        serde_json::to_string(&got).expect("signals JSON should serialize"),
+        json
+    );
+
+    let json = r#"{"tree":{"value":1,"children":[{"value":2,"children":[]}]}}"#;
+    let got: TreeSignalsJson<u8> =
+        serde_json::from_str(json).expect("signals JSON should deserialize");
+    assert_eq!(
+        serde_json::to_string(&got).expect("signals JSON should serialize"),
+        json
+    );
+}
+
+#[test]
 fn raw_signal_names_drop_their_prefix() {
     #[derive(Cheers)]
     #[signal(global, r#type: String)]

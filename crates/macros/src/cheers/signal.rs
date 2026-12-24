@@ -477,7 +477,8 @@ struct SerdeField {
 
 /// A struct with named `fields` and serde impls forwarding to `cheers::__internal::serde_struct`.
 ///
-/// Falls back to serde's derive for shapes the helpers do not cover.
+/// Falls back to serde's derive for shapes the helpers do not cover, including structs with type
+/// parameters, whose bounds serde infers from how the fields use them.
 fn serde_struct(
     vis: &syn::Visibility,
     ident: &Ident,
@@ -496,6 +497,7 @@ fn serde_struct(
     if fields.is_empty()
         || fields.len() > SERDE_STRUCT_MAX_FIELDS
         || generics.lifetimes().next().is_some()
+        || generics.type_params().next().is_some()
     {
         return quote! {
             #[derive(
@@ -512,33 +514,17 @@ fn serde_struct(
         .iter()
         .map(|name| LitStr::new(&name.unraw().to_string(), name.span()))
         .collect::<Vec<_>>();
-    // Bound to fresh names: a field name can match a constant or unit struct in scope, which
-    // would turn a binding of that name into a pattern.
+    // Hygienic names: a constant or unit struct in scope would turn a binding of the same name
+    // into a pattern.
     let locals = (0..fields.len())
         .map(|idx| format_ident!("__cheers_field_{idx}", span = Span::mixed_site()))
         .collect::<Vec<_>>();
 
-    let ser_where_clause = {
-        let mut generics = generics.clone();
-        let where_clause = generics.make_where_clause();
-        for ty in &tys {
-            where_clause
-                .predicates
-                .push(parse_quote!(#ty: ::cheers::__internal::serde::Serialize));
-        }
-        generics.where_clause
-    };
+    let serializer = format_ident!("__cheers_serializer", span = Span::mixed_site());
+    let deserializer = format_ident!("__cheers_deserializer", span = Span::mixed_site());
+
     let mut de_generics = generics.clone();
     de_generics.params.insert(0, parse_quote!('de));
-    let de_where_clause = {
-        let where_clause = de_generics.make_where_clause();
-        for ty in &tys {
-            where_clause
-                .predicates
-                .push(parse_quote!(#ty: ::cheers::__internal::serde::Deserialize<'de>));
-        }
-        de_generics.where_clause.clone()
-    };
     let (de_impl_generics, _, _) = de_generics.split_for_impl();
 
     quote! {
@@ -546,14 +532,14 @@ fn serde_struct(
 
         #[automatically_derived]
         impl #impl_generics ::cheers::__internal::serde::Serialize for #ident #ty_generics
-        #ser_where_clause
+        #where_clause
         {
             fn serialize<__S: ::cheers::__internal::serde::Serializer>(
                 &self,
-                serializer: __S,
+                #serializer: __S,
             ) -> ::core::result::Result<__S::Ok, __S::Error> {
                 ::cheers::__internal::serde_struct::serialize(
-                    serializer,
+                    #serializer,
                     #name,
                     &[#(#wire_names),*],
                     (#(&self.#names,)*),
@@ -563,15 +549,15 @@ fn serde_struct(
 
         #[automatically_derived]
         impl #de_impl_generics ::cheers::__internal::serde::Deserialize<'de> for #ident #ty_generics
-        #de_where_clause
+        #where_clause
         {
             fn deserialize<__D: ::cheers::__internal::serde::Deserializer<'de>>(
-                deserializer: __D,
+                #deserializer: __D,
             ) -> ::core::result::Result<Self, __D::Error> {
                 let (#(#locals,)*) = ::cheers::__internal::serde_struct::deserialize::<
                     __D,
                     (#(#tys,)*),
-                >(deserializer, #name, &[#(#wire_names),*])?;
+                >(#deserializer, #name, &[#(#wire_names),*])?;
                 ::core::result::Result::Ok(Self { #(#names: #locals),* })
             }
         }
