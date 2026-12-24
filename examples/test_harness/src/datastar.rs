@@ -395,6 +395,17 @@ fn app(ctx: Ctx) -> Router {
                 }),
             )
             .route(
+                "/app-names",
+                get(|| async {
+                    html! {
+                        Page {
+                            script { "let a, e, i, l, n, o, r, s, t; function c() {}" }
+                            Refreshed text="old";
+                        }
+                    }
+                }),
+            )
+            .route(
                 "/refresh",
                 get(|| async {
                     html! {
@@ -668,6 +679,26 @@ async fn a_patch_runs_its_new_scripts_once_and_updates_templates() {
         })
         .await
         .expect("refresh the section");
+}
+
+#[tokio::test]
+async fn the_runtime_leaves_top_level_names_to_the_app() {
+    cheers::test::App::new(app(Ctx::new()))
+        .await
+        .expect("start the app")
+        .run(|app| async move {
+            app.goto(app.url("/app-names")).await?;
+            assert!(
+                is_true(
+                    &app,
+                    "typeof window.__ssrStream === 'function' && typeof c === 'function'"
+                )
+                .await?
+            );
+            Ok(())
+        })
+        .await
+        .expect("load the runtime after a script of the app");
 }
 
 #[tokio::test]

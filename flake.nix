@@ -353,6 +353,8 @@
                   enable = true;
                   excludes = [
                     "(^|/)vendor/"
+                    "^crates/cheers/src/router/assets/runtime/"
+                    "^crates/cheers/tests/ui/"
                   ];
                   raw.types_or = [
                     "ts"

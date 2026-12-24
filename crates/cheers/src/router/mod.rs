@@ -1,8 +1,8 @@
 mod assets;
-pub use assets::svg_sprite_url;
 #[doc(hidden)]
-pub use assets::{CSS_BUNDLER, SVG_SPRITE_BUNDLER};
-pub(crate) use assets::{css_bundle_url, js_bundle_url, js_url};
+pub use assets::SVG_SPRITE_BUNDLER;
+pub use assets::svg_sprite_url;
+pub(crate) use assets::{bundle_url, js_url};
 mod compression;
 pub(crate) use compression::mime_type;
 mod datastar_redirect;
@@ -24,8 +24,6 @@ use crate::{csp::Csp, router::assets::assets_router, track::TrackConfig};
 
 #[derive(Debug)]
 pub enum Error {
-    // Have to use String instead of boxed error due to borrowing StyleSheet::parse API of
-    // lightningcss
     Bundling(String),
 }
 

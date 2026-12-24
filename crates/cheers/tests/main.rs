@@ -166,6 +166,8 @@ async fn css_bundle_component_points_to_served_bundle() {
 
     assert!(body.contains("__cheers_test_app_css"), "{body}");
     assert!(!body.contains("__cheers_test_page_css"), "{body}");
+    let minified = !body.contains('\n');
+    assert_eq!(minified, !cfg!(debug_assertions), "{body}");
 
     let request = axum::http::Request::builder()
         .uri(page_href)
@@ -332,11 +334,7 @@ async fn js_bundle_omits_track_runtime_without_tracking_config() {
     let body = String::from_utf8(body.into()).expect("response body should be valid UTF-8");
 
     assert!(body.contains("__ssrStream"));
-    assert_eq!(
-        body.contains("__cheersParseDocument"),
-        cheers::subsecond::enabled()
-    );
-    assert!(!body.contains("/_track"));
+    assert!(!body.contains("__cheersTrackConfig"));
 }
 
 const TEST_APP_BUNDLE: JsBundle = cheers::include_js_bundle!("./fixtures/app_bundle.js");
@@ -368,6 +366,8 @@ async fn app_js_bundle_component_points_to_served_bundle() {
         .await
         .expect("response body should be readable");
     let body = String::from_utf8(body.into()).expect("response body should be valid UTF-8");
+    let minified = !body.contains('\n');
+    assert_eq!(minified, !cfg!(debug_assertions), "{body}");
 
     assert!(body.contains("__cheers_test_app_bundle"), "{body}");
 }

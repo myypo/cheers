@@ -11,6 +11,12 @@ fn big_int_in_js_context_is_rejected() {
 }
 
 #[test]
+fn broken_bundle_files_are_rejected() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/broken_bundle_files.rs");
+}
+
+#[test]
 fn async_fallback_extra_node_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/async_fallback_extra_node.rs");

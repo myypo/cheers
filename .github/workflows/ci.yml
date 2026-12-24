@@ -23,7 +23,7 @@ jobs:
       - name: Check crate packaging
         run: >-
           nix develop --command cargo package --allow-dirty --no-verify
-          -p cheers-ast -p cheers-macros -p cheers-prettyplease -p cargo-cheers -p cheers
+          -p cheers-asset-macros -p cheers-ast -p cheers-macros -p cheers-prettyplease -p cargo-cheers -p cheers
 
   # The flake's hooks, split by the dependency builds they share.
   hooks:

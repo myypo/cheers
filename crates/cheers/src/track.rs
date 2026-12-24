@@ -87,16 +87,14 @@ impl TrackConfig {
         &self.endpoint
     }
 
-    pub(crate) fn javascript_module_source(&self) -> Result<String, serde_json::Error> {
+    pub(crate) fn javascript_source(&self) -> Result<String, serde_json::Error> {
         fn escape_javascript_json(json: &str) -> String {
             json.replace('\u{2028}', "\\u2028")
                 .replace('\u{2029}', "\\u2029")
         }
 
         let json = serde_json::to_string(self)?;
-        let json = escape_javascript_json(&json);
-
-        Ok(format!("const config = {json};\nexport default config;\n"))
+        Ok(escape_javascript_json(&json))
     }
 }
 
@@ -302,10 +300,9 @@ mod tests {
         let source = TrackConfig::new("/_track")
             .service("svc")
             .release("1\u{2028}.0\u{2029}.0")
-            .javascript_module_source()
+            .javascript_source()
             .expect("track config should serialize");
 
-        assert!(source.contains("export default config;"));
         assert!(source.contains(r#""endpoint":"/_track""#));
         assert!(source.contains(r#""service":"svc""#));
         assert!(source.contains(r#""release":"1\u2028.0\u2029.0""#));

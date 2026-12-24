@@ -1,4 +1,10 @@
-use std::collections::{HashMap, HashSet};
+//! Bundles the Cheers runtime into the scripts in `runtime`, which are committed so that apps don't
+//! compile a bundler.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use anyhow::{Context, Error, anyhow, bail};
 use swc_bundler::{Bundler, Hook, Load, ModuleData, ModuleRecord};
@@ -15,88 +21,10 @@ use swc_ecma_transforms_base::fixer::fixer;
 use swc_ecma_transforms_typescript::typescript;
 use swc_ecma_visit::VisitMutWith;
 
-/// Semantic bundling profile.
-///
-/// Keep this enum high-level: callers should choose the kind of JavaScript they are producing,
-/// not tune SWC's individual compression and mangling booleans.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum BundleProfile {
-    /// Cheers-owned runtime module where all call sites are inside the bundle.
-    ///
-    /// Enables tree-shaking plus aggressive SWC compression and mangling, including top-level
-    /// names.
-    Runtime,
-
-    /// Application-owned classic script loaded with a normal `<script>` tag.
-    ///
-    /// Performs syntax minification only. Top-level declarations and externally visible names are
-    /// preserved because inline/event scripts or later classic scripts may reference them.
-    ClassicScript,
-}
-
-/// Options for [`bundle`].
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct BundleOptions {
-    pub profile: BundleProfile,
-}
-
-impl BundleOptions {
-    pub const fn runtime() -> Self {
-        Self {
-            profile: BundleProfile::Runtime,
-        }
-    }
-
-    pub const fn classic_script() -> Self {
-        Self {
-            profile: BundleProfile::ClassicScript,
-        }
-    }
-}
-
-impl Default for BundleOptions {
-    fn default() -> Self {
-        Self::runtime()
-    }
-}
-
-impl BundleProfile {
-    const fn disable_dce(self) -> bool {
-        match self {
-            Self::Runtime => false,
-            Self::ClassicScript => true,
-        }
-    }
-
-    const fn optimize_ast(self) -> bool {
-        match self {
-            Self::Runtime => true,
-            Self::ClassicScript => false,
-        }
-    }
-
-    const fn minify_syntax(self) -> bool {
-        true
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct VirtualModule {
-    pub specifier: String,
-    pub content: String,
-}
-
-impl VirtualModule {
-    pub fn new(specifier: impl Into<String>, content: impl Into<String>) -> Self {
-        Self {
-            specifier: specifier.into(),
-            content: content.into(),
-        }
-    }
-}
+type VirtualModule = (&'static str, String);
 
 struct PseudoResolver {
-    virtual_modules: HashSet<String>,
+    virtual_modules: HashSet<&'static str>,
 }
 
 fn resolve_datastar_alias(module_specifier: &str) -> Option<swc_ecma_loader::resolve::Resolution> {
@@ -166,7 +94,7 @@ fn is_relative_specifier(module_specifier: &str) -> bool {
 }
 
 fn normalize_virtual_specifier(
-    virtual_modules: &HashSet<String>,
+    virtual_modules: &HashSet<&'static str>,
     module_specifier: &str,
 ) -> Option<String> {
     if virtual_modules.contains(module_specifier) {
@@ -180,7 +108,7 @@ fn normalize_virtual_specifier(
     }
 
     let module_specifier_with_ts = format!("{module_specifier}.ts");
-    if virtual_modules.contains(&module_specifier_with_ts) {
+    if virtual_modules.contains(module_specifier_with_ts.as_str()) {
         return Some(module_specifier_with_ts);
     }
 
@@ -254,17 +182,7 @@ impl Hook for NoopHook {
 
 struct Loader {
     cm: Lrc<SourceMap>,
-    virtual_modules: HashMap<String, String>,
-}
-
-/// The vendored Datastar sources by module name, such as `engine/engine`.
-pub(crate) static DATASTAR_MODULES: &[(&str, &str)] =
-    include!(concat!(env!("OUT_DIR"), "/datastar_modules.rs"));
-
-fn datastar_module(name: &str) -> Option<&'static str> {
-    DATASTAR_MODULES
-        .iter()
-        .find_map(|(module, source)| (*module == name).then_some(*source))
+    virtual_modules: HashMap<&'static str, String>,
 }
 
 impl Load for Loader {
@@ -272,17 +190,18 @@ impl Load for Loader {
         let source_file = match filename {
             FileName::Real(path) => {
                 let name = path.to_string_lossy();
-                let content = datastar_module(&name)
-                    .with_context(|| format!("unknown datastar module: {name}"))?;
-                self.cm.new_source_file(
-                    FileName::Custom(format!("datastar/{name}")).into(),
-                    content.to_owned(),
-                )
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("vendor/datastar/src")
+                    .join(format!("{name}.ts"));
+                let content = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read datastar module: {}", path.display()))?;
+                self.cm
+                    .new_source_file(FileName::Custom(format!("datastar/{name}")).into(), content)
             }
             FileName::Custom(name) => {
                 let content = self
                     .virtual_modules
-                    .get(name)
+                    .get(name.as_str())
                     .with_context(|| format!("unknown virtual module: {name}"))?;
                 self.cm
                     .new_source_file(filename.clone().into(), content.clone())
@@ -316,33 +235,19 @@ impl Load for Loader {
     }
 }
 
-pub fn bundle(
+fn bundle(
     entry_specifier: &str,
     virtual_modules: impl IntoIterator<Item = VirtualModule>,
-    options: BundleOptions,
 ) -> Result<String, Error> {
-    let mut modules_by_specifier = HashMap::new();
-    for module in virtual_modules {
-        if modules_by_specifier
-            .insert(module.specifier.clone(), module.content)
-            .is_some()
-        {
-            bail!("duplicate virtual module specifier `{}`", module.specifier);
-        }
-    }
-
-    if !modules_by_specifier.contains_key(entry_specifier) {
-        bail!("entry virtual module `{entry_specifier}` not found");
-    }
-
+    let virtual_modules = HashMap::from_iter(virtual_modules);
     let cm = Lrc::new(SourceMap::new(swc_common::FilePathMapping::empty()));
 
     let resolver = PseudoResolver {
-        virtual_modules: modules_by_specifier.keys().cloned().collect(),
+        virtual_modules: virtual_modules.keys().copied().collect(),
     };
     let loader = Loader {
         cm: cm.clone(),
-        virtual_modules: modules_by_specifier,
+        virtual_modules,
     };
 
     let globals = Globals::new();
@@ -358,7 +263,7 @@ pub fn bundle(
             external_modules: Default::default(),
             disable_fixer: true,
             disable_hygiene: true,
-            disable_dce: options.profile.disable_dce(),
+            disable_dce: false,
             module: Default::default(),
         },
         Box::new(NoopHook),
@@ -376,29 +281,27 @@ pub fn bundle(
     }
 
     bundle = GLOBALS.set(&globals, || {
-        if options.profile.optimize_ast() {
-            bundle.module = swc_ecma_minifier::optimize(
-                bundle.module.into(),
-                cm.clone(),
-                None,
-                None,
-                &MinifyOptions {
-                    compress: Some(CompressOptions::default()),
-                    mangle: Some(MangleOptions {
-                        top_level: Some(true),
-                        ..Default::default()
-                    }),
+        bundle.module = swc_ecma_minifier::optimize(
+            bundle.module.into(),
+            cm.clone(),
+            None,
+            None,
+            &MinifyOptions {
+                compress: Some(CompressOptions::default()),
+                mangle: Some(MangleOptions {
+                    top_level: Some(true),
                     ..Default::default()
-                },
-                &ExtraOptions {
-                    unresolved_mark: Mark::new(),
-                    top_level_mark: Mark::new(),
-                    mangle_name_cache: None,
-                },
-            )
-            .module()
-            .expect("expected a module to come out of optimizing module");
-        }
+                }),
+                ..Default::default()
+            },
+            &ExtraOptions {
+                unresolved_mark: Mark::new(),
+                top_level_mark: Mark::new(),
+                mangle_name_cache: None,
+            },
+        )
+        .module()
+        .expect("expected a module to come out of optimizing module");
 
         bundle.module.visit_mut_with(&mut fixer(None));
         bundle
@@ -408,7 +311,7 @@ pub fn bundle(
     {
         let wr = JsWriter::new(cm.clone(), "\n", &mut buf, None);
         let mut emitter = Emitter {
-            cfg: swc_ecma_codegen::Config::default().with_minify(options.profile.minify_syntax()),
+            cfg: swc_ecma_codegen::Config::default().with_minify(true),
             cm: cm.clone(),
             comments: None,
             wr: Box::new(omit_trailing_semi(wr)) as Box<dyn WriteJs>,
@@ -419,123 +322,83 @@ pub fn bundle(
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{BundleOptions, VirtualModule, bundle};
+fn bundle_runtime(debug: bool, track: bool) -> Result<String, Error> {
+    // `diagnose` is first, so it hears what the modules after it report while they load.
+    let imports = [
+        ("./diagnose", debug),
+        ("./csp-nonce", true),
+        ("./datastar-entry", true),
+        ("./ssr-stream", true),
+        ("./form-submit-warning", debug),
+        ("./ssr-stream-subsecond", debug),
+        ("./track-plugin", track),
+    ];
+    let entry = imports
+        .into_iter()
+        .filter(|(_, included)| *included)
+        .map(|(module, _)| format!("import '{module}';\n"))
+        .collect();
+    let diagnose = if debug {
+        include_str!("diagnose.ts")
+    } else {
+        "export const diagnose = () => {};"
+    };
 
-    #[test]
-    fn bundles_virtual_modules_with_relative_imports() {
-        let bundle = bundle(
-            "cheers/entry",
-            [
-                VirtualModule::new("cheers/entry", "import './dep'"),
-                VirtualModule::new("cheers/dep", "globalThis.__cheers_bundle_test = 1"),
-            ],
-            BundleOptions::runtime(),
-        )
-        .expect("bundle should succeed");
+    let bundle = bundle(
+        "cheers/runtime-entry",
+        [
+            ("cheers/runtime-entry", entry),
+            ("cheers/diagnose", diagnose.to_owned()),
+            ("cheers/csp-nonce", include_str!("csp-nonce.ts").to_owned()),
+            (
+                "cheers/datastar-entry",
+                include_str!("datastar-entry.ts").to_owned(),
+            ),
+            (
+                "cheers/ssr-stream",
+                include_str!("ssr-stream.ts").to_owned(),
+            ),
+            (
+                "cheers/form-submit-warning",
+                include_str!("form-submit-warning.ts").to_owned(),
+            ),
+            (
+                "cheers/ssr-stream-subsecond",
+                include_str!("ssr-stream-subsecond.ts").to_owned(),
+            ),
+            (
+                "cheers/track-plugin",
+                include_str!("track-plugin.ts").to_owned(),
+            ),
+        ],
+    )?;
+    // Classic scripts share their top-level names, and the bundler gives these short ones.
+    Ok(format!("(()=>{{{bundle}}})();\n"))
+}
 
-        assert!(bundle.contains("__cheers_bundle_test"), "{bundle}");
-    }
+#[test]
+fn committed_runtimes_are_up_to_date() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/router/assets/runtime");
+    let update = std::env::var_os("UPDATE_RUNTIME").is_some();
 
-    #[test]
-    fn resolves_virtual_modules_with_ts_extensions() {
-        let bundle = bundle(
-            "cheers/entry",
-            [
-                VirtualModule::new("cheers/entry", "import './dep.ts'"),
-                VirtualModule::new("cheers/dep", "globalThis.__cheers_bundle_test_ts = 1"),
-            ],
-            BundleOptions::runtime(),
-        )
-        .expect("bundle should succeed");
-
-        assert!(bundle.contains("__cheers_bundle_test_ts"), "{bundle}");
-    }
-
-    #[test]
-    fn preserves_http_and_json_property_names() {
-        let bundle = bundle(
-            "cheers/entry",
-            [VirtualModule::new(
-                "cheers/entry",
-                r#"
-                const body = JSON.stringify({
-                    sent_at_ms: 1,
-                    items: [{ timestamp_ms: 2, props: { button_id: "main" } }],
-                });
-
-                fetch("/_track", {
-                    method: "POST",
-                    headers: {
-                        "content-type": "application/json",
-                    },
-                    body,
-                });
-                "#,
-            )],
-            BundleOptions::runtime(),
-        )
-        .expect("bundle should succeed");
-
-        assert!(bundle.contains("content-type"), "{bundle}");
-        assert!(bundle.contains("sent_at_ms"), "{bundle}");
-        assert!(bundle.contains("timestamp_ms"), "{bundle}");
-        assert!(bundle.contains("props"), "{bundle}");
-    }
-
-    #[test]
-    fn classic_script_minification_preserves_top_level_api_names() {
-        let bundle = bundle(
-            "cheers/entry",
-            [VirtualModule::new(
-                "cheers/entry",
-                r#"
-                function CheersTopLevelApiForInlineHandlers() {
-                    return true;
-                }
-
-                var CheersTopLevelValueForInlineHandlers = 1;
-                window.CheersExplicitApi = {
-                    call: CheersTopLevelApiForInlineHandlers,
-                    value: CheersTopLevelValueForInlineHandlers,
-                };
-                "#,
-            )],
-            BundleOptions::classic_script(),
-        )
-        .expect("bundle should succeed");
-
+    for (name, debug, track) in [
+        ("release", false, false),
+        ("release-track", false, true),
+        ("debug", true, false),
+        ("debug-track", true, true),
+    ] {
+        let bundle = bundle_runtime(debug, track).expect("the runtime should bundle");
+        let path = dir.join(format!("{name}.js"));
+        if update {
+            std::fs::write(&path, bundle).expect("the runtime should be written");
+            continue;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(
-            bundle.contains("CheersTopLevelApiForInlineHandlers"),
-            "{bundle}"
+            committed == bundle,
+            "{} is out of date; update it with `UPDATE_RUNTIME=1 cargo test -p cheers --lib \
+             committed_runtimes_are_up_to_date`",
+            path.display()
         );
-        assert!(
-            bundle.contains("CheersTopLevelValueForInlineHandlers"),
-            "{bundle}"
-        );
-        assert!(bundle.contains("CheersExplicitApi"), "{bundle}");
-    }
-
-    #[test]
-    fn classic_script_minification_preserves_externally_referenced_top_level_names() {
-        let bundle = bundle(
-            "cheers/entry",
-            [VirtualModule::new(
-                "cheers/entry",
-                r#"
-                function CalledFromInlineOnClick() {
-                    return true;
-                }
-
-                var ReadFromLaterScript = 1;
-                "#,
-            )],
-            BundleOptions::classic_script(),
-        )
-        .expect("bundle should succeed");
-
-        assert!(bundle.contains("CalledFromInlineOnClick"), "{bundle}");
-        assert!(bundle.contains("ReadFromLaterScript"), "{bundle}");
     }
 }

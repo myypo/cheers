@@ -1,0 +1,17 @@
+error: fixtures/syntax_error.css:5:1: Unexpected end of input
+ --> tests/ui/broken_bundle_files.rs:3:45
+  |
+3 | const CSS: CssBundle = cheers::include_css!("fixtures/syntax_error.css");
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: fixtures/syntax_error.js:2:16: Expression expected
+ --> tests/ui/broken_bundle_files.rs:4:49
+  |
+4 | const JS: JsBundle = cheers::include_js_bundle!("fixtures/syntax_error.js");
+  |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `$DIR/tests/ui/fixtures/missing.css`: No such file or directory (os error 2)
+ --> tests/ui/broken_bundle_files.rs:5:49
+  |
+5 | const MISSING: CssBundle = cheers::include_css!("fixtures/missing.css");
+  |                                                 ^^^^^^^^^^^^^^^^^^^^^^
