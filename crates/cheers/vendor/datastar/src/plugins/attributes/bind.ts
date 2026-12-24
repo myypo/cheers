@@ -2,65 +2,105 @@
 // Slug: Creates a signal with two-way data binding.
 // Description: Creates a signal (if one doesn’t already exist) and sets up two-way data binding between it and an element’s value.
 
-import { attribute } from "@engine";
-import { DATASTAR_PROP_CHANGE_EVENT } from "@engine/consts";
+import { attribute } from '@engine'
+import {
+  DATASTAR_PROP_CHANGE_EVENT,
+  DOCUMENT,
+  HTMLInput,
+  MutationObserverClass,
+} from '@engine/consts'
 import {
   effect,
   getPath,
   mergePath,
   mergePaths,
   parseSignalPath,
-} from "@engine/signals";
-import type { Path, Paths } from "@engine/types";
-import { hasOwn } from "@utils/polyfills";
-import { camel, modifyCasing } from "@utils/text";
+} from '@engine/signals'
+import type { Path, Paths } from '@engine/types'
+import { hasOwn } from '@utils/polyfills'
+import { aliasify, camel, modifyCasing } from '@utils/text'
 
 type SignalFile = {
-  name: string;
-  contents: string;
-  mime: string;
-};
+  name: string
+  contents: string
+  mime: string
+}
 
 type BindAdapter = {
-  get: (el: any, type: string) => any;
-  set: (el: any, value: any) => void;
-  events: string[];
-};
+  get_: (el: any, type: string) => any
+  set_: (el: any, value: any) => void
+  events_: string[]
+}
 
 const propAdapter = (prop: string, ...events: string[]): BindAdapter => ({
-  get: (el: any) => el[prop],
-  set: (el: any, value: any) => {
-    el[prop] = value;
+  get_: (el: any) => el[prop],
+  set_: (el: any, value: any) => {
+    el[prop] = value
   },
-  events,
-});
+  events_: events,
+})
 
 const attrAdapter = (attr: string, ...events: string[]): BindAdapter => ({
-  get: (el: Element) => el.getAttribute(attr),
-  set: (el: Element, value: any) => {
-    el.setAttribute(attr, `${value}`);
+  get_: (el: Element) => el.getAttribute(attr),
+  set_: (el: Element, value: any) => {
+    el.setAttribute(attr, `${value}`)
   },
-  events,
-});
+  events_: events,
+})
 
 const valueAdapter = (
   treatUndefinedAsString = false,
   ...events: string[]
 ): BindAdapter => ({
-  get: (el: HTMLInputElement | HTMLSelectElement, type: string) =>
-    type === "string" || (treatUndefinedAsString && type === "undefined")
+  get_: (el: HTMLInputElement | HTMLSelectElement, type: string) => {
+    // Partial date and number edits can have no readable value yet.
+    if (el instanceof HTMLInput && el.validity.badInput) return empty
+    return type === 'string' || (treatUndefinedAsString && type === 'undefined')
       ? el.value
-      : +el.value,
-  set: (el: HTMLInputElement | HTMLSelectElement, value: string | number) => {
-    el.value = `${value}`;
+      : +el.value
   },
-  events,
-});
+  set_: (el: HTMLInputElement | HTMLSelectElement, value: string | number) => {
+    // Even writing the same date can reset the browser’s active segment.
+    // Cheers: an incomplete entry reads as '', so writing '' has to clear it.
+    if (el.value !== `${value}` || el.validity.badInput) el.value = `${value}`
+  },
+  events_: events,
+})
 
-const dataURIRegex = /^data:(?<mime>[^;]+);base64,(?<contents>.*)$/;
-const empty = Symbol("empty");
+const selectAdapter = (): BindAdapter => {
+  const numbers = new Set<string>()
+  return {
+    get_: (el: HTMLSelectElement, type: string) =>
+      el.multiple
+        ? [...el.selectedOptions].map((option) =>
+            numbers.has(option.value) ? +option.value : option.value,
+          )
+        : type === 'string' || type === 'undefined'
+          ? el.value
+          : +el.value,
+    set_: (el: HTMLSelectElement, value: any) => {
+      if (!el.multiple) {
+        el.value = `${value}`
+        return
+      }
+      for (const option of el.options) {
+        if (value.includes(option.value)) {
+          numbers.delete(option.value)
+          option.selected = true
+        } else if (value.includes(+option.value)) {
+          numbers.add(option.value)
+          option.selected = true
+        } else {
+          option.selected = false
+        }
+      }
+    },
+    events_: ['change'],
+  }
+}
 
-const dataAttribute = (rawKey: string) => `data-${CSS.escape(rawKey)}`;
+const dataURIRegex = /^data:(?<mime>[^;]+);base64,(?<contents>.*)$/
+const empty = Symbol('empty')
 
 const boundPath = (
   el: Element,
@@ -71,23 +111,34 @@ const boundPath = (
   adapter: BindAdapter,
   initialValue: any,
 ): Path => {
-  const rawAttribute = dataAttribute(rawKey);
-  const selector = key
-    ? `[${rawAttribute}]`
-    : `[${rawAttribute}="${CSS.escape(signalName)}"]`;
-
+  // __root changes Rocket scoping, not the identity of a bound input group.
+  const parts = rawKey.split('__').filter((part) => part !== 'root')
+  const groupKeys = [
+    parts.join('__'),
+    ...parts.map((_, index) =>
+      [...parts.slice(0, index + 1), 'root', ...parts.slice(index + 1)].join(
+        '__',
+      ),
+    ),
+  ]
+  const selector = groupKeys
+    .map((groupKey) => {
+      const attr = aliasify(CSS.escape(groupKey))
+      return key ? `[${attr}]` : `[${attr}="${CSS.escape(signalName)}"]`
+    })
+    .join(',')
   if (
     initialValue === undefined &&
-    el instanceof HTMLInputElement &&
-    el.type === "radio"
+    el instanceof HTMLInput &&
+    el.type === 'radio'
   ) {
-    const checked = [...document.querySelectorAll(selector)].find(
+    const checked = [...DOCUMENT.querySelectorAll(selector)].find(
       (input): input is HTMLInputElement =>
-        input instanceof HTMLInputElement && input.checked,
-    );
+        input instanceof HTMLInput && input.checked,
+    )
     // Missing radio binds adopt the checked option.
     if (checked) {
-      mergePath(signalPath, checked.value, { ifMissing: true });
+      mergePath(signalPath, checked.value, { ifMissing: true })
     }
   }
 
@@ -95,219 +146,207 @@ const boundPath = (
     !Array.isArray(initialValue) ||
     (el instanceof HTMLSelectElement && el.multiple)
   ) {
-    mergePath(signalPath, adapter.get(el, typeof initialValue), {
+    mergePath(signalPath, adapter.get_(el, typeof initialValue), {
       ifMissing: true,
-    });
-    return signalPath;
+    })
+    return signalPath
   }
 
-  const inputs = document.querySelectorAll(selector) as NodeListOf<Element>;
+  const inputs = DOCUMENT.querySelectorAll(selector) as NodeListOf<Element>
 
-  const paths: Paths = [];
-  let i = 0;
+  const paths: Paths = []
+  let i = 0
   for (const input of inputs) {
     // Missing proxy slots materialize as '', which breaks `ifMissing`.
     paths.push([
       [...signalPath, `${i}`],
-      adapter.get(
+      adapter.get_(
         input,
         typeof (hasOwn(initialValue, i) ? initialValue[i] : undefined),
       ),
-    ]);
+    ])
     if (el === input) {
-      break;
+      break
     }
-    i++;
+    i++
   }
-  mergePaths(paths, { ifMissing: true });
-  return [...signalPath, `${i}`];
-};
+  mergePaths(paths, { ifMissing: true })
+  return [...signalPath, `${i}`]
+}
 
 attribute({
-  name: "bind",
-  requirement: "exclusive",
+  name: 'bind',
+  requirement: 'exclusive',
   apply({ el, key, rawKey, mods, value, error }) {
-    const signalName = key != null ? modifyCasing(key, mods) : value;
-    const signalPath = parseSignalPath(signalName);
+    const signalName = key != null ? modifyCasing(key, mods) : value
+    const signalPath = parseSignalPath(signalName)
 
-    const props = mods.get("prop");
-    const events = mods.get("event");
-    let adapter: BindAdapter | null = null;
+    const props = mods.get('prop')
+    const events = mods.get('event')
+    let adapter: BindAdapter
 
-    if (el instanceof HTMLInputElement) {
+    if (el instanceof HTMLInput) {
       switch (el.type) {
-        case "range":
-        case "number":
-          adapter = valueAdapter(false, "input");
-          break;
-        case "checkbox":
+        case 'range':
+        case 'number':
+          adapter = valueAdapter(false, 'input')
+          break
+        case 'checkbox':
           adapter = {
-            get: (el: HTMLInputElement, type: string) => {
-              if (el.value !== "on") {
-                return type === "boolean"
+            get_: (el: HTMLInputElement, type: string) => {
+              if (el.value !== 'on') {
+                return type === 'boolean'
                   ? el.checked
                   : el.checked
                     ? el.value
-                    : "";
+                    : ''
               }
-              return type === "string"
+              return type === 'string'
                 ? el.checked
                   ? el.value
-                  : ""
-                : el.checked;
+                  : ''
+                : el.checked
             },
-            set: (el: HTMLInputElement, value: string | boolean) => {
+            set_: (el: HTMLInputElement, value: string | boolean) => {
               el.checked =
-                typeof value === "string" ? value === el.value : value;
+                typeof value === 'string' ? value === el.value : value
             },
-            events: ["change"],
-          };
-          break;
-        case "radio":
-          if (!el.getAttribute("name")?.length) {
-            el.setAttribute("name", signalName);
+            events_: ['input'],
+          }
+          break
+        case 'radio':
+          if (!el.getAttribute('name')?.length) {
+            el.setAttribute('name', signalName)
           }
           adapter = {
-            get: (el: HTMLInputElement, type: string) =>
-              el.checked ? (type === "number" ? +el.value : el.value) : empty,
-            set: (el: HTMLInputElement, value: string | number) => {
+            get_: (el: HTMLInputElement, type: string) =>
+              el.checked ? (type === 'number' ? +el.value : el.value) : empty,
+            set_: (el: HTMLInputElement, value: string | number) => {
               el.checked =
-                value === (typeof value === "number" ? +el.value : el.value);
+                value === (typeof value === 'number' ? +el.value : el.value)
             },
-            events: ["change"],
-          };
-          break;
-        case "file": {
+            events_: ['input'],
+          }
+          break
+        case 'file': {
           const syncSignal = () => {
-            const files = [...(el.files || [])];
-            const signalFiles: SignalFile[] = [];
+            const files = [...(el.files || [])]
+            const signalFiles: SignalFile[] = []
             Promise.all(
               files.map(
                 (f) =>
                   new Promise<void>((resolve) => {
-                    const reader = new FileReader();
+                    const reader = new FileReader()
                     reader.onload = () => {
-                      if (typeof reader.result !== "string") {
-                        throw error("InvalidFileResultType", {
+                      if (typeof reader.result !== 'string') {
+                        throw error('InvalidFileResultType', {
                           resultType: typeof reader.result,
-                        });
+                        })
                       }
-                      const match = reader.result.match(dataURIRegex);
+                      const match = reader.result.match(dataURIRegex)
                       if (!match?.groups) {
-                        throw error("InvalidDataUri", {
+                        throw error('InvalidDataUri', {
                           result: reader.result,
-                        });
+                        })
                       }
                       signalFiles.push({
                         name: f.name,
                         contents: match.groups.contents,
                         mime: match.groups.mime,
-                      });
-                    };
-                    reader.onloadend = () => resolve();
-                    reader.readAsDataURL(f);
+                      })
+                    }
+                    reader.onloadend = () => resolve()
+                    reader.readAsDataURL(f)
                   }),
               ),
             ).then(() => {
-              mergePath(signalPath, signalFiles);
-            });
-          };
+              mergePath(signalPath, signalFiles)
+            })
+          }
 
-          el.addEventListener("change", syncSignal);
+          el.addEventListener('change', syncSignal)
           return () => {
-            el.removeEventListener("change", syncSignal);
-          };
+            el.removeEventListener('change', syncSignal)
+          }
         }
         default:
-          adapter = valueAdapter(true, "input");
+          adapter = valueAdapter(true, 'input')
       }
-    } else if (el instanceof HTMLSelectElement && el.multiple) {
-      const typeMap = new Map<string, string>();
-      adapter = {
-        get: (el: HTMLSelectElement) =>
-          [...el.selectedOptions].map((option) => {
-            const type = typeMap.get(option.value);
-            return type === "string" || type == null
-              ? option.value
-              : +option.value;
-          }),
-        set: (el: HTMLSelectElement, value: (string | number)[]) => {
-          for (const option of el.options) {
-            if (value.includes(option.value)) {
-              typeMap.set(option.value, "string");
-              option.selected = true;
-            } else if (value.includes(+option.value)) {
-              typeMap.set(option.value, "number");
-              option.selected = true;
-            } else {
-              option.selected = false;
-            }
-          }
-        },
-        events: ["change"],
-      };
     } else if (el instanceof HTMLSelectElement) {
-      adapter = valueAdapter(true, "change");
+      adapter = selectAdapter()
     } else if (el instanceof HTMLTextAreaElement) {
-      adapter = propAdapter("value", "input");
-    } else if (el instanceof HTMLElement && el.tagName.includes("-")) {
+      adapter = propAdapter('value', 'input')
+    } else if (el instanceof HTMLElement && el.tagName.includes('-')) {
       adapter =
-        "value" in el
-          ? propAdapter("value", "input", "change")
-          : attrAdapter("value", "input", "change");
-    } else if (el instanceof HTMLElement && "value" in el) {
-      adapter = propAdapter("value", "change");
+        'value' in el
+          ? propAdapter('value', 'input', 'change')
+          : attrAdapter('value', 'input', 'change')
+    } else if (el instanceof HTMLElement && 'value' in el) {
+      adapter = propAdapter('value', 'change')
     } else {
-      adapter = attrAdapter("value", "change");
+      adapter = attrAdapter('value', 'change')
     }
-    if (!adapter) {
-      throw error("InvalidBindAdapter");
-    }
-
-    const firstProp = props && [...props][0];
-    if (props && !firstProp) throw error("BindPropNameMissing");
+    const firstProp = props && [...props][0]
+    if (props && !firstProp) throw error('BindPropNameMissing')
     if (firstProp) {
-      const prop = camel(firstProp);
-      adapter = propAdapter(prop, ...(events ? [...events] : adapter.events));
+      const prop = camel(firstProp)
+      adapter = propAdapter(prop, ...(events ? [...events] : adapter.events_))
     } else if (events) {
-      adapter.events = [...events];
+      adapter.events_ = [...events]
     }
 
-    const initialValue = getPath(signalPath);
-    const path = boundPath(
+    let path = boundPath(
       el,
       key,
       rawKey,
       signalName,
       signalPath,
       adapter,
-      initialValue,
-    );
-
+      getPath(signalPath),
+    )
     const syncSignal = () => {
-      const signalValue = getPath(path);
+      const signalValue = getPath(path)
       if (signalValue != null) {
-        const value = adapter.get(el, typeof signalValue);
+        const value = adapter.get_(el, typeof signalValue)
         if (value !== empty) {
-          mergePath(path, value);
+          mergePath(path, value)
         }
       }
-    };
-
-    for (const eventName of adapter.events) {
-      el.addEventListener(eventName, syncSignal);
     }
-    el.addEventListener(DATASTAR_PROP_CHANGE_EVENT, syncSignal);
-    const cleanup = effect(() => {
-      adapter.set(el, getPath(path));
-    });
+    const syncElement = () => {
+      adapter.set_(el, getPath(path))
+    }
+
+    for (const eventName of adapter.events_) {
+      el.addEventListener(eventName, syncSignal)
+    }
+    el.addEventListener(DATASTAR_PROP_CHANGE_EVENT, syncSignal)
+    let cleanup = effect(syncElement)
+    const multipleObserver =
+      el instanceof HTMLSelectElement
+        ? new MutationObserverClass(() => {
+            cleanup()
+            path = boundPath(
+              el,
+              key,
+              rawKey,
+              signalName,
+              signalPath,
+              adapter,
+              getPath(signalPath),
+            )
+            cleanup = effect(syncElement)
+          })
+        : null
+    multipleObserver?.observe(el, { attributeFilter: ['multiple'] })
 
     return () => {
-      cleanup();
-      for (const eventName of adapter.events) {
-        el.removeEventListener(eventName, syncSignal);
+      multipleObserver?.disconnect()
+      cleanup()
+      for (const eventName of adapter.events_) {
+        el.removeEventListener(eventName, syncSignal)
       }
-      el.removeEventListener(DATASTAR_PROP_CHANGE_EVENT, syncSignal);
-    };
+      el.removeEventListener(DATASTAR_PROP_CHANGE_EVENT, syncSignal)
+    }
   },
-});
+})

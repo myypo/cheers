@@ -34,7 +34,7 @@ Templating implementation code is derived from Hypertext.
 `cheers` vendors and/or bundles Datastar runtime code.
 
 - Original work: <https://github.com/starfederation/datastar>
-- Upstream sync/base: `cd85a635f9fcf9422c2eea122f9ad8e1e55179a5`
+- Upstream sync/base: `v1.0.5` (`fb03989a5fbb5584d15198e1a4bac151a848ef08`)
 - Copyright: © Star Federation
 - License: MIT
 - Local notice: [`crates/cheers/NOTICE.md`](crates/cheers/NOTICE.md)

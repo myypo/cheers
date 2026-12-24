@@ -15,14 +15,16 @@
         "noUnusedParameters": true,
         "noFallthroughCasesInSwitch": true,
         "declaration": true,
+        "rootDir": ".",
         "outDir": "dist",
         "paths": {
             "@engine": ["./src/engine/engine.ts"],
             "@engine/*": ["./src/engine/*"],
             "@plugins/*": ["./src/plugins/*"],
             "@pro/*": ["./src/pro/*"],
+            "@rocket": ["./src/rocket/index.ts"],
             "@utils/*": ["./src/utils/*"]
         }
     },
-    "include": ["src/**/*.ts", "src/**/*.js"]
+    "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.d.ts"]
 }

@@ -6,6 +6,7 @@ import { attribute } from '@engine'
 import {
   DATASTAR_FETCH_EVENT,
   DATASTAR_SIGNAL_PATCH_EVENT,
+  DOCUMENT,
 } from '@engine/consts'
 import { beginBatch, endBatch } from '@engine/signals'
 import { modifyCasing } from '@utils/text'
@@ -17,16 +18,22 @@ attribute({
   requirement: 'must',
   argNames: ['evt'],
   apply({ el, key, mods, rx }) {
+    let active = true
     let target: Element | Window | Document = el
     if (mods.has('window')) {
       target = window
     } else if (mods.has('document')) {
-      target = document
+      target = DOCUMENT
     }
     let callback = (evt?: Event) => {
+      // Cheers: moving an element binds it again, which must not lose an event that is still delayed.
+      if (!active && !el.isConnected) return
       beginBatch()
-      rx(evt)
-      endBatch()
+      try {
+        rx(evt)
+      } finally {
+        endBatch()
+      }
     }
     callback = modifyViewTransition(callback, mods)
     callback = modifyTiming(callback, mods)
@@ -37,7 +44,7 @@ attribute({
       once: mods.has('once'),
     }
     if (mods.has('outside')) {
-      target = document
+      target = DOCUMENT
       const cb = callback
       callback = (evt?: Event) => {
         if (!el.contains(evt?.target as HTMLElement)) {
@@ -50,7 +57,7 @@ attribute({
       eventName === DATASTAR_FETCH_EVENT ||
       eventName === DATASTAR_SIGNAL_PATCH_EVENT
     ) {
-      target = document
+      target = DOCUMENT
     }
     // Apply event-side effects before timing/view-transition wrappers run.
     const listener = (evt?: Event) => {
@@ -58,12 +65,14 @@ attribute({
         if (mods.has('prevent')) evt.preventDefault()
         if (mods.has('stop')) evt.stopPropagation()
         // Keep data-on:submit from falling through to native form submission.
-        if (el instanceof HTMLFormElement && eventName === 'submit') evt.preventDefault()
+        if (el instanceof HTMLFormElement && eventName === 'submit')
+          evt.preventDefault()
       }
       callback(evt)
     }
     target.addEventListener(eventName, listener, evtListOpts)
     return () => {
+      active = false
       target.removeEventListener(eventName, listener, evtListOpts)
     }
   },

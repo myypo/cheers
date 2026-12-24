@@ -16,15 +16,18 @@ attribute({
   apply({ mods, rx }) {
     let callback = () => {
       beginBatch()
-      rx()
-      endBatch()
+      try { 
+        rx()
+      } finally {
+        endBatch()
+      }
     }
     callback = modifyViewTransition(callback, mods)
     let duration = 1000
     const durationArgs = mods.get('duration')
     if (durationArgs) {
       duration = tagToMs(durationArgs)
-      const leading = tagHas(durationArgs, 'leading', false)
+      const leading = tagHas(durationArgs, 'leading')
       if (leading) {
         callback()
       }

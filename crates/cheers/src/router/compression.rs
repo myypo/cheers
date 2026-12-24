@@ -149,7 +149,7 @@ mod tests {
         response::IntoResponse,
     };
     use tokio::{
-        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+        io::{AsyncRead, AsyncReadExt as _},
         sync::Semaphore,
     };
     use tower::ServiceExt as _;
@@ -408,6 +408,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chunks_reach_the_client_before_the_body_blocks() {
+        use std::io::{Read as _, Write as _};
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -435,24 +437,23 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
         for accept_encoding in ["identity", "gzip", "br", "zstd"] {
-            let mut client = tokio::net::TcpStream::connect(addr)
-                .await
-                .expect("client should connect");
+            // Not a tokio stream: the blocked body can stop the runtime from polling I/O.
+            let mut client = std::net::TcpStream::connect(addr).expect("client should connect");
             let request = format!(
                 "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {accept_encoding}\r\nConnection: close\r\n\r\n"
             );
             client
                 .write_all(request.as_bytes())
-                .await
                 .expect("request should be sent");
 
             let mut response = Vec::new();
+            let mut buffer = [0; 1024];
             loop {
                 let read = client
-                    .read_buf(&mut response)
-                    .await
+                    .read(&mut buffer)
                     .expect("response should be readable");
                 assert_ne!(read, 0, "{accept_encoding}: the response ended early");
+                response.extend_from_slice(&buffer[..read]);
                 let body = response
                     .windows(4)
                     .position(|window| window == b"\r\n\r\n")
@@ -465,7 +466,6 @@ mod tests {
             received_tx.send(()).expect("the body should be waiting");
             client
                 .read_to_end(&mut response)
-                .await
                 .expect("response should be readable");
             assert!(
                 response.ends_with(b"0\r\n\r\n"),

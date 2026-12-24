@@ -113,12 +113,19 @@ pub fn new<S: Clone + Send + Sync + 'static>(
     Ok(router)
 }
 
-/// Retry policy for a Datastar action request.
+/// Which outcomes of a Datastar action request send it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionRetry {
+    /// A network failure, including an event stream that breaks off. Datastar's default.
+    ///
+    /// The server may have handled the request before the connection failed, so choose
+    /// [`Never`](Self::Never) for an action that must not run twice.
     Auto,
+    /// Like [`Auto`](Self::Auto), and a response with a 4xx or 5xx status.
     Error,
+    /// Like [`Error`](Self::Error), and an event stream that ends.
     Always,
+    /// Nothing: the request is sent once.
     Never,
 }
 
@@ -310,12 +317,18 @@ impl ActionOptions {
         self
     }
 
+    /// The longest delay between two retries, 30 seconds by default.
     #[must_use]
     pub fn retry_max_wait(mut self, milliseconds: u64) -> Self {
         self.retry_max_wait = Some(milliseconds);
         self
     }
 
+    /// How many times the request is sent again before it fails, 10 by default.
+    ///
+    /// The count starts over once a `GET` request has stayed connected for
+    /// [`retry_max_wait`](Self::retry_max_wait), so that a long-lived event stream keeps
+    /// reconnecting. For other methods it covers the whole request.
     #[must_use]
     pub fn retry_max_count(mut self, count: u64) -> Self {
         self.retry_max_count = Some(count);

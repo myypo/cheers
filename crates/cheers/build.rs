@@ -27,11 +27,11 @@ fn main() -> Result<(), Error> {
 
         let path = entry.path();
         println!("cargo:rerun-if-changed={}", path.display());
-        let Some(ext) = path.extension() else {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
 
-        if ext != "ts" {
+        if !name.ends_with(".ts") || name.ends_with(".d.ts") {
             continue;
         }
 
