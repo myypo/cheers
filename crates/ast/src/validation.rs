@@ -164,7 +164,7 @@ pub fn table_checks() -> TokenStream {
     let checks = all_checks(&checks);
     quote! {
         const _: () = {
-            use ::cheers::validation::attributes::*;
+            use ::cheers::validation::attribute_traits::*;
             #checks
         };
     }

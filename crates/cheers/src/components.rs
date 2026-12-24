@@ -319,10 +319,10 @@ pub(crate) fn render_cheers_iterate_script_to(
 /// Declare const values with [`include_css!`](crate::include_css) and render them on pages that
 /// need the bundle:
 ///
-/// ```ignore
+/// ```
 /// use cheers::prelude::*;
 ///
-/// const CHAT_CSS: cheers::components::CssBundle = cheers::include_css!("./chat.css");
+/// const CHAT_CSS: cheers::components::CssBundle = cheers::include_css!("../tests/fixtures/app.css");
 ///
 /// html! {
 ///     head { (CHAT_CSS) }
@@ -363,10 +363,10 @@ impl Render for CssBundle {
 /// Declare const values with [`include_js_bundle!`](crate::include_js_bundle) and render them on
 /// pages that need the bundle:
 ///
-/// ```ignore
+/// ```
 /// use cheers::prelude::*;
 ///
-/// const CHAT_JS: cheers::components::JsBundle = cheers::include_js_bundle!("./chat.js");
+/// const CHAT_JS: cheers::components::JsBundle = cheers::include_js_bundle!("../tests/fixtures/app_bundle.js");
 ///
 /// html! {
 ///     (CHAT_JS)

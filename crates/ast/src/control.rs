@@ -867,7 +867,7 @@ impl Async {
                 let #buffer_ident = &mut buffer;
                 ::cheers::__internal::subsecond::hot_call_with_arg(
                     |(#buffer_ident, #(#binding_params),*)| {
-                        use ::cheers::validation::attributes::*;
+                        use ::cheers::validation::attribute_traits::*;
                         #render_code
                     },
                     (#buffer_ident, #(#binding_args),*),
@@ -944,7 +944,7 @@ impl Async {
                 let __cheers_async_island_render_fn: fn() -> ::std::string::String = || {
                     let mut buffer = ::cheers::prelude::Buffer::<#marker_ident>::new();
                     let #buffer_ident = &mut buffer;
-                    use ::cheers::validation::attributes::*;
+                    use ::cheers::validation::attribute_traits::*;
                     #render_code
                     buffer.rendered().into_inner()
                 };

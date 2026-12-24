@@ -8,6 +8,15 @@ pub mod svg;
 // Re-export attribute namespace modules at the validation level
 pub use attributes::*;
 
+/// The traits declaring attributes, for the macros to import next to the caller's expressions.
+/// They are unnamed so that no name of the caller's is shadowed.
+pub mod attribute_traits {
+    pub use super::attributes::{
+        AriaAttributes as _, DataAttributes as _, GlobalAttributes as _, OpenGraphMeta as _,
+        SvgGlobalAttributes as _, XmlAttributes as _,
+    };
+}
+
 macro_rules! define_validation_elements {
     (
         kind = $kind:path,

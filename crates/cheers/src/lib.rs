@@ -4,6 +4,36 @@ extern crate self as cheers;
 #[doc = include_str!("../../../README.md")]
 mod readme_doctests {}
 
+#[cfg(doctest)]
+mod macro_doctests {
+    #[doc = include_str!("../../macros/docs/action.md")]
+    mod action {}
+
+    #[doc = include_str!("../../macros/docs/attribute.md")]
+    mod attribute {}
+
+    #[doc = include_str!("../../macros/docs/cheers.md")]
+    mod cheers {}
+
+    #[doc = include_str!("../../macros/docs/datastar_object.md")]
+    mod datastar_object {}
+
+    #[doc = include_str!("../../macros/docs/datastar_source.md")]
+    mod datastar_source {}
+
+    #[doc = include_str!("../../macros/docs/html.md")]
+    mod html {}
+
+    #[doc = include_str!("../../macros/docs/js_script.md")]
+    mod js_script {}
+
+    #[doc = include_str!("../../macros/docs/scoped_signal.md")]
+    mod scoped_signal {}
+
+    #[doc = include_str!("../../macros/docs/svg.md")]
+    mod svg {}
+}
+
 mod async_stream;
 mod bundle;
 pub mod components;

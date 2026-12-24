@@ -132,7 +132,7 @@ pub fn lazy_with_flavour<T: Parse + Generate + SyntaxStatic>(
 
         quote! {
             {
-                use ::cheers::validation::attributes::*;
+                use ::cheers::validation::attribute_traits::*;
                 #(#borrow_captures)*
                 #(#async_scope_items)*
 
@@ -185,7 +185,7 @@ pub fn lazy_with_flavour<T: Parse + Generate + SyntaxStatic>(
 
         quote! {
             {
-                use ::cheers::validation::attributes::*;
+                use ::cheers::validation::attribute_traits::*;
                 #(#borrow_captures)*
 
                 #lazy

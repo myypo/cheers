@@ -15,6 +15,8 @@ categories.workspace = true
 
 [lib]
 proc-macro = true
+# The examples in `docs` need `cheers`, which runs them as its own doctests.
+doctest = false
 
 [dependencies]
 ast.workspace = true

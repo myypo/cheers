@@ -170,6 +170,29 @@ pub trait AriaAttributes: GlobalAttributes {
 
 impl<T: GlobalAttributes> AriaAttributes for T {}
 
+/// [XML](https://www.w3.org/TR/xml/) attribute namespace.
+#[expect(missing_docs, non_upper_case_globals)]
+pub mod xml {
+    use super::Attribute;
+
+    /// Marker type for the XML namespace.
+    #[non_exhaustive]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Namespace;
+
+    pub const lang: Attribute = Attribute;
+    pub const space: Attribute = Attribute;
+}
+
+/// Trait providing the XML namespace for SVG elements.
+pub trait XmlAttributes: Element {
+    /// The XML attribute namespace.
+    const xml: xml::Namespace = xml::Namespace;
+}
+
+impl<T: SvgGlobalAttributes> XmlAttributes for T {}
+impl XmlAttributes for crate::validation::elements::svg {}
+
 /// [Datastar](https://data-star.dev) attribute namespace.
 #[expect(missing_docs, non_upper_case_globals)]
 pub mod data {
@@ -1481,8 +1504,6 @@ pub trait SvgGlobalAttributes: Element {
     const autofocus: Attribute = Attribute;
 
     const lang: Attribute = Attribute;
-
-    const xml: Attribute = Attribute;
 
     const xmlns: Attribute = Attribute;
 

@@ -23,16 +23,22 @@ use crate::{prelude::*, render::push_json_source_to_html_attribute};
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use axum::{Json, Router, http::StatusCode, routing::post};
 /// use cheers::track::{Batch, TrackConfig};
+/// use serde::Deserialize;
 ///
-/// async fn ingest(Json(batch): Json<Batch>) -> StatusCode {
+/// #[derive(Deserialize)]
+/// struct ButtonClicked {
+///     name: String,
+/// }
+///
+/// async fn ingest(Json(batch): Json<Batch<ButtonClicked>>) -> StatusCode {
 ///     let _ = batch;
 ///     StatusCode::ACCEPTED
 /// }
 ///
-/// let app = cheers::router::new(
+/// let app: Router = cheers::router::new(
 ///     Router::new().route("/_track", post(ingest)),
 ///     cheers::router::Config::default().track(
 ///         TrackConfig::new("/_track")
@@ -98,16 +104,22 @@ impl TrackConfig {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use axum::{Router, http::StatusCode, routing::post};
 /// use cheers::track::TrackRequest;
+/// use serde::Deserialize;
 ///
-/// async fn ingest(track: TrackRequest) -> StatusCode {
+/// #[derive(Deserialize)]
+/// struct ButtonClicked {
+///     name: String,
+/// }
+///
+/// async fn ingest(track: TrackRequest<ButtonClicked>) -> StatusCode {
 ///     let _batch = track.batch;
 ///     StatusCode::ACCEPTED
 /// }
 ///
-/// let app = Router::new().route("/_track", post(ingest));
+/// let app: Router = Router::new().route("/_track", post(ingest));
 /// ```
 #[derive(Debug, Clone)]
 pub struct TrackRequest<P> {

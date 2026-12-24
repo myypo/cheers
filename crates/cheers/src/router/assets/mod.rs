@@ -784,11 +784,11 @@ pub static SVG_SPRITE_BUNDLER: SvgSpriteBundler = SvgSpriteBundler;
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use cheers::{components::CssBundle, prelude::*};
 ///
-/// const BASE_CSS: CssBundle = cheers::include_css!("./base.css");
-/// const MAIN_CSS: CssBundle = cheers::include_css!("./main.css");
+/// const BASE_CSS: CssBundle = cheers::include_css!("../../../tests/fixtures/base.css");
+/// const MAIN_CSS: CssBundle = cheers::include_css!("../../../tests/fixtures/app.css");
 ///
 /// let page = html! {
 ///     html {
@@ -836,10 +836,10 @@ macro_rules! include_css {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use cheers::{components::{JsBundle, Scripts}, prelude::*};
 ///
-/// const CHAT_JS: JsBundle = cheers::include_js_bundle!("./chat.js");
+/// const CHAT_JS: JsBundle = cheers::include_js_bundle!("../../../tests/fixtures/app_bundle.js");
 ///
 /// let page = html! {
 ///     html {
