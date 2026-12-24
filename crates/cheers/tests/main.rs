@@ -4088,7 +4088,7 @@ fn action_with_plain_path() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/Bob')"#
+        r#"@post('/cheers/actions/do_stuff/~Bob')"#
     );
 }
 
@@ -4233,7 +4233,7 @@ fn action_registration_supports_generic_state() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/Bob')"#
+        r#"@post('/cheers/actions/do_stuff/~Bob')"#
     );
 }
 
@@ -4250,7 +4250,7 @@ fn action_path_segments_are_escaped_for_js_attributes() {
 
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/O%27Reilly%20%26%20%3Cfriends%3E%20%22x%22')"#
+        r#"@post('/cheers/actions/do_stuff/~O%27Reilly%20%26%20%3Cfriends%3E%20%22x%22')"#
     );
 }
 
@@ -4267,7 +4267,7 @@ fn action_path_segments_are_percent_encoded_for_url_paths() {
 
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/open_document/a%2Fb%3Fdraft%3Dtrue%23frag')"#
+        r#"@post('/cheers/actions/open_document/~a%2Fb%3Fdraft%3Dtrue%23frag')"#
     );
 }
 
@@ -4284,7 +4284,7 @@ fn action_with_tuple_path() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/Bob/42')"#
+        r#"@post('/cheers/actions/do_stuff/~Bob/~42')"#
     );
 }
 
@@ -4948,7 +4948,7 @@ fn action_def_path_and_method() {
     #[expect(unused_variables)]
     async fn do_stuff(Path(name): Path<String>) {}
 
-    assert_eq!(DoStuffAction::PATH, "/cheers/actions/do_stuff/{name}");
+    assert_eq!(DoStuffAction::PATH, "/cheers/actions/do_stuff/~{name}");
     assert_eq!(DoStuffAction::METHOD, axum::http::Method::POST);
 }
 
@@ -4958,7 +4958,7 @@ fn raw_action_names_drop_their_prefix() {
     #[expect(unused_variables)]
     async fn r#move(Path(r#type): Path<String>) {}
 
-    assert_eq!(MoveAction::PATH, "/cheers/actions/move/{type}");
+    assert_eq!(MoveAction::PATH, "/cheers/actions/move/~{type}");
 }
 
 #[test]
