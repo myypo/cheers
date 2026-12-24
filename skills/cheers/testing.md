@@ -65,7 +65,7 @@ async fn page_uses_injected_state() -> Result<(), Box<dyn std::error::Error>> {
 
 Build tests with `cheers::router::new(...)`. Register any generated actions on the Axum router with `.action::<SomeAction>()` before `.with_state(...)`. Include `Scripts` on pages that exercise actions, signals, patches, or streams.
 
-`App` connects to the WebDriver at `WEBDRIVER_URL`. When `CHEERS_TEST_BROWSER_POOL` names a directory, each `App` borrows a running Chromium from it, in a fresh browser context, instead of starting its own; whoever sets the variable stops those browsers after the run, as `scripts/nextest-chromedriver.sh` does for nextest. Open extra tabs and windows with the session's `new_tab` and `new_window`, which keep them in that context.
+The `cheers::test` docs describe `App`, its `Session` and the environment variables they read.
 
 An `invalid session id` error on a page with an `input` or `textarea` usually means the machine has no fonts, which crashes Chromium. Install one, such as DejaVu.
 
@@ -93,68 +93,15 @@ Prefer clicking user-facing controls over invoking generated action URLs directl
 
 ## Requests in flight
 
-To check the page while an action request is pending (an indicator, a disabled button, a later
-request overtaking it), hold it on the server instead of patching `window.fetch`:
-
-```rust
-let held = app.hold_action::<SaveAction>();
-app.query(By::Css("button"))
-    .with_text("Save")
-    .and_clickable()
-    .first()
-    .await?
-    .click()
-    .await?;
-held.reached().await?;
-assert!(!app.find(By::Css("button")).await?.is_enabled().await?);
-held.release();
-```
-
-`hold_action` runs the handler and withholds its response; `hold_action_request` holds the request
-before the handler, so the server handles requests sent meanwhile first. Each call holds the next
-request to that action; dropping the `HeldAction` releases it. A streaming response is held
-before its body is produced, so the stream's own work hasn't run when `reached()` returns.
+To check the page while an action request is pending, such as an indicator or a disabled button, hold the request with `app.hold_action::<SaveAction>()` instead of patching `window.fetch`. To test a later request overtaking it, use `app.hold_action_request`, which holds it before the handler runs.
 
 ## Tracked items
 
-`app.tracked()` returns the items the page posted to the endpoint set with
-`Config::track(TrackConfig::new(path))` once the app's ingest route accepted them, and
-`app.wait_for_tracked(|items| ..)` waits until a closure finds one. Mount an ingest route in the
-router passed to `cheers::router::new`, such as `.route("/_track", post(|| async {
-StatusCode::ACCEPTED }))`; a route added to the router it returns is not captured.
-
-```rust
-let props = app
-    .wait_for_tracked(|items| {
-        items.iter().find_map(|item| match item {
-            Item::Analytics(event) => Some(event.props.clone()),
-            _ => None,
-        })
-    })
-    .await?;
-```
+Wait for the items a page tracks with `app.wait_for_tracked(...)` instead of intercepting requests.
 
 ## Diagnostics
 
-In debug builds the runtime reports problems it finds in a page to the server, which logs them
-with `tracing::warn!`: a patch whose targets are not on the page (unless marked
-`PatchElements::optional`), a patch element with neither an id nor a selector to target, a form an action submits outside its `!on:submit`, a missing async
-stream target, and uncaught errors and promise rejections, including Datastar expression errors.
-`App::run` fails a test whose pages reported one, so fix the page rather than the test. A test that
-expects a diagnostic takes it with `app.take_diagnostics()`, which first has the current page run
-its pending checks and waits for every report the tab sent, including from the pages before it. Match on its `kind`, a `cheers::test::DiagnosticKind`, rather than on
-its message:
-
-```rust
-use cheers::test::DiagnosticKind;
-
-app.goto(app.url("/search")).await?;
-let diagnostics = app.take_diagnostics().await?;
-assert!(matches!(
-    diagnostics[0].kind,
-    DiagnosticKind::FormSubmittedOutsideOnSubmit { .. }
-));
-```
+In debug builds, `App::run` fails a test whose pages reported a problem, such as a patch without a target or an uncaught error. Fix the page rather than the test. When a test expects a diagnostic, take it with `app.take_diagnostics()` and match on its `kind` rather than its message.
 
 ## Isolated browser component routes
 

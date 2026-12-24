@@ -224,11 +224,13 @@ impl ActionOptions {
         self
     }
 
+    /// Submits the form matching this CSS selector, instead of the one the action is in.
     #[must_use]
     pub fn form_selector(self, selector: impl Into<String>) -> Self {
         self.selector(selector)
     }
 
+    /// Submits the form with this id, such as a generated one, instead of the one the action is in.
     #[must_use]
     pub fn form_id(self, id: impl Display) -> Self {
         let mut selector = String::from("#");
