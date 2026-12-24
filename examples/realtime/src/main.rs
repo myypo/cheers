@@ -178,6 +178,17 @@ include_svg_sprite! {
     }
 }
 
+fn app(ctx: Ctx) -> Result<Router, cheers::router::Error> {
+    let router = cheers::router::new(
+        Router::new()
+            .route("/", get(home_page))
+            .action::<IncrementStockAction>()
+            .action::<CreateSubscriptionAction>(),
+        cheers::router::Config::default(),
+    )?;
+    Ok(router.with_state(ctx))
+}
+
 #[tokio::main]
 async fn main() {
     tokio::spawn(async {
@@ -250,15 +261,7 @@ async fn main() {
             }
         });
 
-        let app = cheers::router::new(
-            Router::new()
-                .route("/", get(home_page))
-                .action::<IncrementStockAction>()
-                .action::<CreateSubscriptionAction>(),
-            cheers::router::Config::default(),
-        )
-        .expect("create app")
-        .with_state(ctx);
+        let app = cheers::subsecond::router(ctx, app).expect("create app");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
             .await

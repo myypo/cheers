@@ -21,7 +21,6 @@ pub mod action_path;
 pub mod action_rendering;
 pub mod action_security;
 pub mod assets;
-pub mod async_islands;
 pub mod custom_event;
 pub mod serde_struct;
 pub mod signal_path;
@@ -36,10 +35,6 @@ pub mod async_streams {
     pub use crate::async_stream::{
         AsyncInstances, AsyncKey, AsyncScope, AsyncSlot, AsyncStream, StaticAsyncKey,
     };
-}
-
-pub mod subsecond {
-    pub use crate::subsecond::{call, hot_call, hot_call_with_arg};
 }
 
 #[cfg(all(feature = "pi-extension", debug_assertions))]

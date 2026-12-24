@@ -53,12 +53,6 @@ impl Parse for DatastarSourceNodes {
     }
 }
 
-impl SyntaxStatic for DatastarSourceNodes {
-    fn is_static(&self) -> bool {
-        self.0.is_static()
-    }
-}
-
 impl Generate for DatastarSourceNodes {
     const CONTEXT: Context = Context::DatastarSource;
 
@@ -76,12 +70,6 @@ impl Generate for DatastarSourceNodes {
 impl Parse for ScriptSourceNodes {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         input.parse().map(Self)
-    }
-}
-
-impl SyntaxStatic for ScriptSourceNodes {
-    fn is_static(&self) -> bool {
-        self.0.is_static()
     }
 }
 

@@ -1,4 +1,8 @@
-use std::{ffi::OsString, process::Command};
+use std::{
+    ffi::OsString,
+    net::{Ipv4Addr, TcpListener},
+    process::Command,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
@@ -6,19 +10,21 @@ use clap::Parser;
 /// Run a Cheers app through Dioxus/Subsecond hot-patching.
 ///
 /// This command is intentionally a thin supervisor over `dx serve --hot-patch`.
-/// It enables the dependency feature `cheers/subsecond` for the served app.
+/// It enables the dependency feature `cheers/subsecond` for the served app, which shows changes if
+/// its router is created with `cheers::subsecond::router`. The app keeps its own address; `dx`
+/// listens on a free port unless you pass `--port`.
 #[derive(Debug, Parser)]
 pub(crate) struct SubsecondArgs {
     /// Arguments passed to `dx serve`. Put them after `--`.
     ///
-    /// Example: `cargo cheers subsecond -- --bin app --port 8080`.
+    /// Example: `cargo cheers subsecond -- --bin app`.
     #[arg(last = true, value_name = "DX_SERVE_ARGS")]
     args: Vec<OsString>,
 }
 
 pub(crate) fn run(args: SubsecondArgs) -> Result<()> {
     let mut command = Command::new("dx");
-    command.args(build_dx_serve_args(&args)?);
+    command.args(build_dx_serve_args(&args, free_port)?);
 
     let status = command
         .status()
@@ -30,8 +36,19 @@ pub(crate) fn run(args: SubsecondArgs) -> Result<()> {
     Ok(())
 }
 
-fn build_dx_serve_args(args: &SubsecondArgs) -> Result<Vec<OsString>> {
-    reject_addr_args(&args.args)?;
+fn free_port() -> Result<u16> {
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("failed to find a free port")?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn build_dx_serve_args(
+    args: &SubsecondArgs,
+    free_port: impl FnOnce() -> Result<u16>,
+) -> Result<Vec<OsString>> {
+    if has_flag(&args.args, "--addr") {
+        bail!("`cargo cheers subsecond` always serves on 127.0.0.1; remove `--addr`");
+    }
 
     let mut out = vec![
         OsString::from("serve"),
@@ -47,6 +64,12 @@ fn build_dx_serve_args(args: &SubsecondArgs) -> Result<Vec<OsString>> {
         OsString::from("cheers/subsecond"),
     ];
 
+    // `dx` would otherwise take 8080, which the app is likely to listen on itself.
+    if !has_flag(&args.args, "--port") {
+        out.push(OsString::from("--port"));
+        out.push(OsString::from(free_port()?.to_string()));
+    }
+
     #[cfg(target_os = "linux")]
     out.push(OsString::from(
         "--rustc-args=-Clink-arg=-Wl,--export-dynamic",
@@ -56,14 +79,11 @@ fn build_dx_serve_args(args: &SubsecondArgs) -> Result<Vec<OsString>> {
     Ok(out)
 }
 
-fn reject_addr_args(args: &[OsString]) -> Result<()> {
-    for arg in args {
-        if arg == "--addr" || arg.to_str().is_some_and(|arg| arg.starts_with("--addr=")) {
-            bail!("`cargo cheers subsecond` always serves on 127.0.0.1; remove `--addr`");
-        }
-    }
-
-    Ok(())
+fn has_flag(args: &[OsString], flag: &str) -> bool {
+    args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        arg.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
 }
 
 #[cfg(test)]
@@ -78,7 +98,7 @@ mod tests {
 
     #[test]
     fn defaults_to_server_hot_patch_and_subsecond_feature() {
-        let built = build_dx_serve_args(&args(&["--manifest-path", "Cargo.toml"]))
+        let built = build_dx_serve_args(&args(&["--manifest-path", "Cargo.toml"]), || Ok(4321))
             .expect("args should build");
         let built = built
             .iter()
@@ -103,8 +123,10 @@ mod tests {
 
     #[test]
     fn appends_user_args_after_required_dx_args() {
-        let built = build_dx_serve_args(&args(&["--package", "cheers-example-realtime"]))
-            .expect("args should build");
+        let built = build_dx_serve_args(&args(&["--package", "cheers-example-realtime"]), || {
+            Ok(4321)
+        })
+        .expect("args should build");
         let built = built
             .iter()
             .map(|value| value.to_string_lossy().into_owned())
@@ -115,7 +137,7 @@ mod tests {
 
     #[test]
     fn addr_arg_is_rejected() {
-        let err = build_dx_serve_args(&args(&["--addr", "127.0.0.1"]))
+        let err = build_dx_serve_args(&args(&["--addr", "127.0.0.1"]), || Ok(4321))
             .expect_err("addr override should be rejected")
             .to_string();
 
@@ -124,10 +146,29 @@ mod tests {
 
     #[test]
     fn addr_equals_arg_is_rejected() {
-        let err = build_dx_serve_args(&args(&["--addr=127.0.0.1"]))
+        let err = build_dx_serve_args(&args(&["--addr=127.0.0.1"]), || Ok(4321))
             .expect_err("addr override should be rejected")
             .to_string();
 
         assert!(err.contains("always serves on 127.0.0.1"));
+    }
+
+    #[test]
+    fn free_port_is_used_only_without_a_port_of_the_user() {
+        for (values, expected) in [
+            (&[][..], &["--port", "4321"][..]),
+            (&["--package", "live"], &["--port", "4321"]),
+            (&["--port", "9000"], &["--port", "9000"]),
+            (&["--port=9000"], &["--port=9000"]),
+        ] {
+            let built = build_dx_serve_args(&args(values), || Ok(4321)).expect("args should build");
+            let ports = built
+                .iter()
+                .filter_map(|value| value.to_str())
+                .filter(|value| value.starts_with("--port") || value.parse::<u16>().is_ok())
+                .collect::<Vec<_>>();
+
+            assert_eq!(ports, expected);
+        }
     }
 }
