@@ -1,31 +1,31 @@
+#[cfg(test)]
+mod bundle;
+
 #[cfg(feature = "subsecond")]
 use std::collections::HashMap;
 #[cfg(debug_assertions)]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "subsecond")]
+use std::sync::{Mutex, PoisonError};
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::OnceLock,
 };
 
 use axum::{
     Router,
+    body::Bytes,
     http::{HeaderMap, HeaderValue, header},
     routing::{MethodRouter, get},
 };
 #[cfg(debug_assertions)]
 use axum::{http::StatusCode, response::IntoResponse};
-use lightningcss::{
-    printer::PrinterOptions,
-    stylesheet::{ParserFlags, ParserOptions, StyleSheet},
-};
 
+#[cfg(debug_assertions)]
+use crate::__internal::assets::AssetSourceLocation;
 use crate::{
-    __internal::assets::{
-        AssetSourceLocation, CssBundleRegistration, JsBundleRegistration, SvgSpriteRegistration,
-    },
-    bundle,
-    components::{CssBundle, JsBundle},
+    __internal::assets::{Bundle, BundleKind, SvgSpriteRegistration},
     router::{Error, compression},
     track::TrackConfig,
 };
@@ -47,11 +47,15 @@ fn assets_headers(content_type: &'static str) -> HeaderMap {
 }
 
 /// Serves an asset whose contents are fixed once the router is built.
-fn fixed_asset<S>(content_type: &'static str, contents: String) -> Result<MethodRouter<S>, Error>
+fn fixed_asset<S>(
+    content_type: &'static str,
+    contents: impl Into<Bytes>,
+) -> Result<MethodRouter<S>, Error>
 where
     S: Clone + Send + Sync + 'static,
 {
     let headers = assets_headers(content_type);
+    let contents = contents.into();
     if cfg!(debug_assertions) {
         return Ok(get(async move || (headers, contents)));
     }
@@ -59,107 +63,32 @@ where
         .map_err(|e| Error::Bundling(format!("compress asset: {e}")))
 }
 
-const CSP_NONCE_MODULE: &str = "cheers/csp-nonce";
-const DATASTAR_ENTRY_MODULE: &str = "cheers/datastar-entry";
-const DIAGNOSE_MODULE: &str = "cheers/diagnose";
-const FORM_SUBMIT_WARNING_MODULE: &str = "cheers/form-submit-warning";
-const RUNTIME_ENTRY_MODULE: &str = "cheers/runtime-entry";
-const SSR_STREAM_MODULE: &str = "cheers/ssr-stream";
-const SSR_STREAM_SUBSECOND_MODULE: &str = "cheers/ssr-stream-subsecond";
-const TRACK_CONFIG_MODULE: &str = "cheers/track-config";
-const TRACK_PLUGIN_MODULE: &str = "cheers/track-plugin";
-
-fn include_subsecond_stream_runtime() -> bool {
-    crate::subsecond::enabled()
+/// The runtime, bundled by the test in `bundle`.
+fn runtime_script(track: Option<&TrackConfig>) -> Result<Bytes, Error> {
+    let Some(track) = track else {
+        let bundle = if cfg!(debug_assertions) {
+            include_str!("runtime/debug.js")
+        } else {
+            include_str!("runtime/release.js")
+        };
+        return Ok(Bytes::from_static(bundle.as_bytes()));
+    };
+    let bundle = if cfg!(debug_assertions) {
+        include_str!("runtime/debug-track.js")
+    } else {
+        include_str!("runtime/release-track.js")
+    };
+    let config = track
+        .javascript_source()
+        .map_err(|e| Error::Bundling(format!("serialize track config: {e}")))?;
+    Ok(format!("const __cheersTrackConfig={config};{bundle}").into())
 }
 
-fn runtime_entry(track: bool) -> String {
-    let mut entry = String::new();
-    // First, so it hears what the modules after it report while they load.
-    if cfg!(debug_assertions) {
-        entry.push_str("import './diagnose';\n");
+fn content_type(kind: BundleKind) -> &'static str {
+    match kind {
+        BundleKind::Css => "text/css",
+        BundleKind::Js => "text/javascript",
     }
-    entry.push_str("import './csp-nonce';\nimport './datastar-entry';\nimport './ssr-stream';\n");
-    if cfg!(debug_assertions) {
-        entry.push_str("import './form-submit-warning';\n");
-    }
-    if include_subsecond_stream_runtime() {
-        entry.push_str("import './ssr-stream-subsecond';\n");
-    }
-    if track {
-        entry.push_str("import './track-plugin';\n");
-    }
-
-    entry
-}
-
-fn datastar_modules(track: Option<&TrackConfig>) -> Result<Vec<bundle::VirtualModule>, Error> {
-    let mut modules = vec![
-        bundle::VirtualModule::new(RUNTIME_ENTRY_MODULE, runtime_entry(track.is_some())),
-        bundle::VirtualModule::new(CSP_NONCE_MODULE, include_str!("csp-nonce.ts")),
-        bundle::VirtualModule::new(DATASTAR_ENTRY_MODULE, include_str!("datastar-entry.ts")),
-        bundle::VirtualModule::new(SSR_STREAM_MODULE, include_str!("ssr-stream.ts")),
-        bundle::VirtualModule::new(
-            DIAGNOSE_MODULE,
-            if cfg!(debug_assertions) {
-                include_str!("diagnose.ts")
-            } else {
-                "export const diagnose = () => {};"
-            },
-        ),
-    ];
-
-    if cfg!(debug_assertions) {
-        modules.push(bundle::VirtualModule::new(
-            FORM_SUBMIT_WARNING_MODULE,
-            include_str!("form-submit-warning.ts"),
-        ));
-    }
-
-    if include_subsecond_stream_runtime() {
-        modules.push(bundle::VirtualModule::new(
-            SSR_STREAM_SUBSECOND_MODULE,
-            include_str!("ssr-stream-subsecond.ts"),
-        ));
-    }
-
-    if let Some(track) = track {
-        let track_config = track
-            .javascript_module_source()
-            .map_err(|e| Error::Bundling(format!("serialize track config: {e}")))?;
-
-        modules.push(bundle::VirtualModule::new(
-            TRACK_PLUGIN_MODULE,
-            include_str!("track-plugin.ts"),
-        ));
-        modules.push(bundle::VirtualModule::new(
-            TRACK_CONFIG_MODULE,
-            track_config,
-        ));
-    }
-
-    Ok(modules)
-}
-
-/// Bundles the runtime, or returns the last bundle if it was made of the same modules: hot patches
-/// create the router again.
-fn runtime_bundle(modules: Vec<bundle::VirtualModule>) -> Result<String, Error> {
-    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
-
-    let hash = runtime_hash(&modules, bundle::DATASTAR_MODULES);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, bundle)) = last.as_ref().filter(|(last, _)| *last == hash) {
-        return Ok(bundle.clone());
-    }
-
-    let bundle = bundle::bundle(
-        RUNTIME_ENTRY_MODULE,
-        modules,
-        bundle::BundleOptions::runtime(),
-    )
-    .map_err(|e| Error::Bundling(format!("bundle javascript: {e}")))?;
-    *last = Some((hash, bundle.clone()));
-    Ok(bundle)
 }
 
 pub fn assets_router<S>(track: Option<&TrackConfig>) -> Result<Router<S>, Error>
@@ -167,94 +96,32 @@ where
     S: Clone + Send + Sync + 'static,
 {
     #[cfg(not(debug_assertions))]
-    let css_bundles = CSS_BUNDLER.bundle_all()?;
-
-    #[cfg(not(debug_assertions))]
     let sprite_sheet = SVG_SPRITE_BUNDLER.bundle()?;
 
-    #[cfg(not(debug_assertions))]
-    let js_bundles = JS_BUNDLE_BUNDLER.bundle_all()?;
-
-    let datastar_modules = datastar_modules(track)?;
-
-    let js_path = make_js_path(&datastar_modules);
-    let bundle = runtime_bundle(datastar_modules)?;
+    let runtime = runtime_script(track)?;
+    let js_path = make_js_path(&runtime);
     set_static_path(&JS_PATH, &js_path, "JS_PATH")?;
 
-    let mut router = Router::new().route(&js_path, fixed_asset("text/javascript", bundle)?);
+    let mut router = Router::new().route(&js_path, fixed_asset("text/javascript", runtime)?);
 
-    #[cfg(debug_assertions)]
-    let mut css_bundle_paths = HashSet::new();
-
-    #[cfg(debug_assertions)]
-    for registration in CssBundler::css_bundle_registrations() {
-        let css_path = make_css_bundle_path(
-            registration.location,
-            registration.css_file,
-            registration.contents,
-        );
-        if !css_bundle_paths.insert(css_path.clone()) {
-            continue;
-        }
-
-        let handler = move || async move {
-            match CSS_BUNDLER.bundle(registration) {
-                Ok(stylesheet) => {
-                    let headers = assets_headers("text/css");
-                    (StatusCode::OK, headers, stylesheet).into_response()
-                }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    [(header::CONTENT_TYPE, "text/plain")],
-                    format!("Error bundling CSS in dev mode: {e}"),
-                )
-                    .into_response(),
+    for (path, bundle) in bundles() {
+        #[cfg(debug_assertions)]
+        let handler = get(async move || match read_bundle(&bundle) {
+            Ok(contents) => {
+                let headers = assets_headers(content_type(bundle.kind));
+                (StatusCode::OK, headers, contents).into_response()
             }
-        };
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "text/plain")],
+                e,
+            )
+                .into_response(),
+        });
+        #[cfg(not(debug_assertions))]
+        let handler = fixed_asset(content_type(bundle.kind), bundle.contents)?;
 
-        router = router.route(css_path.as_str(), get(handler));
-    }
-
-    #[cfg(not(debug_assertions))]
-    for (css_path, stylesheet) in css_bundles {
-        router = router.route(&css_path, fixed_asset("text/css", stylesheet)?);
-    }
-
-    #[cfg(debug_assertions)]
-    let mut js_bundle_paths = HashSet::new();
-
-    #[cfg(debug_assertions)]
-    for registration in JsBundleBundler::js_bundle_registrations() {
-        let js_path = make_js_bundle_path(
-            registration.location,
-            registration.js_file,
-            registration.contents,
-        );
-        if !js_bundle_paths.insert(js_path.clone()) {
-            continue;
-        }
-
-        let handler = move || async move {
-            match JS_BUNDLE_BUNDLER.bundle(registration) {
-                Ok(bundle) => {
-                    let headers = assets_headers("text/javascript");
-                    (StatusCode::OK, headers, bundle).into_response()
-                }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    [(header::CONTENT_TYPE, "text/plain")],
-                    format!("Error bundling JavaScript in dev mode: {e}"),
-                )
-                    .into_response(),
-            }
-        };
-
-        router = router.route(js_path.as_str(), get(handler));
-    }
-
-    #[cfg(not(debug_assertions))]
-    for (js_path, bundle) in js_bundles {
-        router = router.route(&js_path, fixed_asset("text/javascript", bundle)?);
+        router = router.route(&path, handler);
     }
 
     #[cfg(debug_assertions)]
@@ -316,25 +183,13 @@ impl AssetFile {
 
 #[cfg(debug_assertions)]
 pub(super) fn asset_files() -> Vec<AssetFile> {
-    let stylesheets = CssBundler::css_bundle_registrations()
+    bundles()
         .into_iter()
-        .map(|it| AssetFile {
-            url: public_asset_url(&make_css_bundle_path(it.location, it.css_file, it.contents)),
-            location: it.location,
-            file: it.css_file,
-        });
-    let scripts = JsBundleBundler::js_bundle_registrations()
-        .into_iter()
-        .map(|it| AssetFile {
-            url: public_asset_url(&make_js_bundle_path(it.location, it.js_file, it.contents)),
-            location: it.location,
-            file: it.js_file,
-        });
-    // Hot patches register the assets of the crate again.
-    let mut urls = HashSet::new();
-    stylesheets
-        .chain(scripts)
-        .filter(|file| urls.insert(file.url.clone()))
+        .map(|(path, bundle)| AssetFile {
+            url: public_asset_url(&path),
+            location: bundle.location,
+            file: bundle.file,
+        })
         .collect()
 }
 
@@ -347,19 +202,6 @@ fn asset_version(location: AssetSourceLocation, file: &str) -> Option<String> {
 
     use base64::Engine;
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes()))
-}
-
-pub struct CssBundler;
-
-fn printer_options<'a>() -> PrinterOptions<'a> {
-    if cfg!(debug_assertions) {
-        PrinterOptions::default()
-    } else {
-        PrinterOptions {
-            minify: true,
-            ..Default::default()
-        }
-    }
 }
 
 static JS_PATH: OnceLock<String> = OnceLock::new();
@@ -395,29 +237,12 @@ pub(crate) fn js_url() -> String {
     public_asset_url(js_path())
 }
 
-pub(crate) fn js_bundle_url(bundle: &JsBundle) -> String {
-    bundle_url(
-        &make_js_bundle_path(bundle.location, bundle.js_file, bundle.contents),
-        bundle.location,
-        bundle.js_file,
-    )
-}
-
-pub(crate) fn css_bundle_url(bundle: &CssBundle) -> String {
-    bundle_url(
-        &make_css_bundle_path(bundle.location, bundle.css_file, bundle.contents),
-        bundle.location,
-        bundle.css_file,
-    )
-}
-
-/// In release builds `path` already depends on the contents of the asset. Debug builds serve
+/// In release builds the path already depends on the contents of the bundle. Debug builds serve
 /// whatever its file contains, and live reload compares the version added here with that.
-#[cfg_attr(not(debug_assertions), expect(unused_variables))]
-fn bundle_url(path: &str, location: AssetSourceLocation, file: &str) -> String {
-    let url = public_asset_url(path);
+pub(crate) fn bundle_url(bundle: &Bundle) -> String {
+    let url = public_asset_url(&make_bundle_path(bundle));
     #[cfg(debug_assertions)]
-    if let Some(version) = asset_version(location, file) {
+    if let Some(version) = asset_version(bundle.location, bundle.file) {
         return format!("{url}?v={version}");
     }
     url
@@ -457,86 +282,58 @@ pub fn svg_sprite_url() -> String {
     }
 }
 
-fn make_css_bundle_path(
-    location: AssetSourceLocation,
-    css_file: &'static str,
-    contents: &'static str,
-) -> String {
+fn make_bundle_path(bundle: &Bundle) -> String {
     let mut hasher = DefaultHasher::new();
-    location.hash(&mut hasher);
-    css_file.hash(&mut hasher);
+    bundle.location.hash(&mut hasher);
+    bundle.file.hash(&mut hasher);
 
     if !cfg!(debug_assertions) {
-        contents.hash(&mut hasher);
+        bundle.contents.hash(&mut hasher);
     }
 
     use base64::Engine;
     let hash =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes());
+    let extension = match bundle.kind {
+        BundleKind::Css => "css",
+        BundleKind::Js => "js",
+    };
 
-    format!("/assets/{hash}.css")
+    format!("/assets/{hash}.{extension}")
 }
 
-fn make_js_path(modules: &[bundle::VirtualModule]) -> String {
+fn make_js_path(runtime: &[u8]) -> String {
     if cfg!(debug_assertions) {
         "/assets/datastar.js".to_owned()
     } else {
-        let hash = runtime_hash(modules, bundle::DATASTAR_MODULES);
+        let mut hasher = DefaultHasher::new();
+        runtime.hash(&mut hasher);
+        use base64::Engine;
+        let hash =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes());
+
         format!("/assets/{hash}.js")
     }
 }
 
-/// Identifies the runtime bundle by everything it is built from: browsers cache its URL as
-/// immutable. The output isn't hashed because every instance of an app has to agree on the URL,
-/// and the bundler doesn't promise the same output on each run.
-fn runtime_hash(modules: &[bundle::VirtualModule], datastar_modules: &[(&str, &str)]) -> String {
-    let mut hasher = DefaultHasher::new();
-    env!("CARGO_PKG_VERSION").hash(&mut hasher);
-    for module in modules {
-        module.specifier.hash(&mut hasher);
-        module.content.hash(&mut hasher);
-    }
-    datastar_modules.hash(&mut hasher);
+/// The bundles of the app by the path each is served at. A hot patch registers those of its crate
+/// again.
+fn bundles() -> Vec<(String, Bundle)> {
+    let mut bundles: Vec<_> = inventory::iter::<Bundle>.into_iter().copied().collect();
+    bundles.sort();
 
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes())
+    let mut paths = HashSet::new();
+    bundles
+        .into_iter()
+        .map(|bundle| (make_bundle_path(&bundle), bundle))
+        .filter(|(path, _)| paths.insert(path.clone()))
+        .collect()
 }
 
-fn make_js_bundle_path(
-    location: AssetSourceLocation,
-    js_file: &'static str,
-    contents: &'static str,
-) -> String {
-    let mut hasher = DefaultHasher::new();
-    location.hash(&mut hasher);
-    js_file.hash(&mut hasher);
-
-    if !cfg!(debug_assertions) {
-        contents.hash(&mut hasher);
-    }
-
-    use base64::Engine;
-    let hash =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes());
-
-    format!("/assets/{hash}.js")
-}
-
-fn make_stylesheet(stylesheet: &str) -> Result<String, Error> {
-    let stylesheet = StyleSheet::parse(
-        stylesheet,
-        ParserOptions {
-            flags: ParserFlags::NESTING,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| Error::Bundling(format!("parsing css: {e}")))?;
-
-    let stylesheet = stylesheet
-        .to_css(printer_options())
-        .map_err(|e| Error::Bundling(format!("printing css: {e}")))?;
-
-    Ok(stylesheet.code)
+#[cfg(debug_assertions)]
+fn read_bundle(bundle: &Bundle) -> Result<String, String> {
+    let path = registered_asset_file_path(bundle.location, bundle.file);
+    std::fs::read_to_string(&path).map_err(|e| format!("Error reading {}: {e}", path.display()))
 }
 
 fn make_svg_path(contents: &str) -> String {
@@ -685,162 +482,6 @@ impl SvgSpriteBundler {
     }
 }
 
-impl CssBundler {
-    fn css_bundle_registrations() -> Vec<&'static CssBundleRegistration> {
-        let mut registrations = inventory::iter::<CssBundleRegistration>
-            .into_iter()
-            .collect::<Vec<_>>();
-
-        registrations.sort_by_key(|registration| {
-            (
-                registration.location.manifest_dir,
-                registration.location.file,
-                registration.location.line,
-                registration.location.column,
-                registration.css_file,
-            )
-        });
-
-        registrations
-    }
-
-    #[cfg(debug_assertions)]
-    fn css_file_path(registration: &CssBundleRegistration) -> PathBuf {
-        registered_asset_file_path(registration.location, registration.css_file)
-    }
-
-    pub(crate) fn bundle(&self, registration: &CssBundleRegistration) -> Result<String, Error> {
-        #[cfg(debug_assertions)]
-        let stylesheet = {
-            let path = Self::css_file_path(registration);
-            let stylesheet = std::fs::read_to_string(&path)
-                .map_err(|e| Error::Bundling(format!("open CSS file: {}: {e}", path.display())))?;
-
-            make_stylesheet(&stylesheet)?
-        };
-
-        #[cfg(not(debug_assertions))]
-        let stylesheet = make_stylesheet(registration.contents)?;
-
-        Ok(stylesheet)
-    }
-
-    #[cfg(not(debug_assertions))]
-    pub(crate) fn bundle_all(&self) -> Result<Vec<(String, String)>, Error> {
-        let registrations = Self::css_bundle_registrations();
-        let mut bundles = Vec::with_capacity(registrations.len());
-        let mut paths = HashSet::new();
-
-        for registration in registrations {
-            let path = make_css_bundle_path(
-                registration.location,
-                registration.css_file,
-                registration.contents,
-            );
-            if !paths.insert(path.clone()) {
-                continue;
-            }
-
-            let bundle = self.bundle(registration)?;
-            bundles.push((path, bundle));
-        }
-
-        Ok(bundles)
-    }
-}
-
-pub struct JsBundleBundler;
-
-impl JsBundleBundler {
-    fn js_bundle_registrations() -> Vec<&'static JsBundleRegistration> {
-        let mut registrations = inventory::iter::<JsBundleRegistration>
-            .into_iter()
-            .collect::<Vec<_>>();
-
-        registrations.sort_by_key(|registration| {
-            (
-                registration.location.manifest_dir,
-                registration.location.file,
-                registration.location.line,
-                registration.location.column,
-                registration.js_file,
-            )
-        });
-
-        registrations
-    }
-
-    #[cfg(debug_assertions)]
-    fn js_file_path(registration: &JsBundleRegistration) -> PathBuf {
-        registered_asset_file_path(registration.location, registration.js_file)
-    }
-
-    fn entry_specifier(registration: &JsBundleRegistration) -> String {
-        let mut hasher = DefaultHasher::new();
-        registration.location.hash(&mut hasher);
-        registration.js_file.hash(&mut hasher);
-
-        use base64::Engine;
-        let hash =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finish().to_le_bytes());
-
-        format!("cheers/app/{hash}")
-    }
-
-    pub(crate) fn bundle(&self, registration: &JsBundleRegistration) -> Result<String, Error> {
-        #[cfg(debug_assertions)]
-        let source = {
-            let path = Self::js_file_path(registration);
-            std::fs::read_to_string(&path).map_err(|e| {
-                Error::Bundling(format!("open JavaScript file: {}: {e}", path.display()))
-            })?
-        };
-
-        #[cfg(not(debug_assertions))]
-        let source = registration.contents.to_owned();
-
-        let entry_specifier = Self::entry_specifier(registration);
-        bundle::bundle(
-            &entry_specifier,
-            [bundle::VirtualModule::new(entry_specifier.clone(), source)],
-            bundle::BundleOptions::classic_script(),
-        )
-        .map_err(|e| {
-            Error::Bundling(format!(
-                "bundle JavaScript file `{}`: {e}",
-                registration.js_file
-            ))
-        })
-    }
-
-    #[cfg(not(debug_assertions))]
-    pub(crate) fn bundle_all(&self) -> Result<Vec<(String, String)>, Error> {
-        let registrations = Self::js_bundle_registrations();
-        let mut bundles = Vec::with_capacity(registrations.len());
-        let mut paths = HashSet::new();
-
-        for registration in registrations {
-            let path = make_js_bundle_path(
-                registration.location,
-                registration.js_file,
-                registration.contents,
-            );
-            if !paths.insert(path.clone()) {
-                continue;
-            }
-
-            let bundle = self.bundle(registration)?;
-            bundles.push((path, bundle));
-        }
-
-        Ok(bundles)
-    }
-}
-
-#[doc(hidden)]
-pub static CSS_BUNDLER: CssBundler = CssBundler;
-#[doc(hidden)]
-pub static JS_BUNDLE_BUNDLER: JsBundleBundler = JsBundleBundler;
 #[doc(hidden)]
 pub static SVG_SPRITE_BUNDLER: SvgSpriteBundler = SvgSpriteBundler;
 
@@ -850,6 +491,9 @@ pub static SVG_SPRITE_BUNDLER: SvgSpriteBundler = SvgSpriteBundler;
 /// Assign the macro result to a `const`, then render that const on pages that need the bundle.
 /// Render shared stylesheets, such as a site-wide base stylesheet, as their own bundle so browsers
 /// can cache them independently from page-specific stylesheets.
+///
+/// The stylesheet is minified at compile time, and a syntax error in it fails the build. Debug
+/// builds serve the file as it is on disk instead.
 ///
 /// # Example
 ///
@@ -871,30 +515,21 @@ pub static SVG_SPRITE_BUNDLER: SvgSpriteBundler = SvgSpriteBundler;
 /// ```
 #[macro_export]
 macro_rules! include_css {
-    ($css_file:expr $(;)?) => {{
-        $crate::__internal::inventory::submit! {
-            $crate::__internal::assets::CssBundleRegistration {
-                location: $crate::__internal::assets::AssetSourceLocation {
-                    manifest_dir: env!("CARGO_MANIFEST_DIR"),
-                    file: file!(),
-                    line: line!(),
-                    column: column!(),
-                },
-                css_file: $css_file,
-                contents: include_str!($css_file),
-            }
-        }
-
-        $crate::components::CssBundle::__new(
-            $crate::__internal::assets::AssetSourceLocation {
+    ($file:expr $(;)?) => {{
+        const BUNDLE: $crate::__internal::assets::Bundle = $crate::__internal::assets::Bundle {
+            location: $crate::__internal::assets::AssetSourceLocation {
                 manifest_dir: env!("CARGO_MANIFEST_DIR"),
                 file: file!(),
                 line: line!(),
                 column: column!(),
             },
-            $css_file,
-            include_str!($css_file),
-        )
+            kind: $crate::__internal::assets::BundleKind::Css,
+            file: $file,
+            contents: $crate::__internal::assets::include_css_source!($file),
+        };
+        $crate::__internal::inventory::submit! { BUNDLE }
+
+        $crate::components::CssBundle::__new(BUNDLE)
     }};
 }
 
@@ -902,6 +537,10 @@ macro_rules! include_css {
 /// Cheers asset router.
 ///
 /// Assign the macro result to a `const`, then render that const on pages that need the bundle.
+///
+/// The file is a classic script, so inline handlers and other scripts can use its top-level names.
+/// It is minified at compile time, keeping those names, and a syntax error in it fails the build.
+/// Debug builds serve the file as it is on disk instead.
 ///
 /// # Example
 ///
@@ -921,30 +560,21 @@ macro_rules! include_css {
 /// ```
 #[macro_export]
 macro_rules! include_js_bundle {
-    ($js_file:expr $(;)?) => {{
-        $crate::__internal::inventory::submit! {
-            $crate::__internal::assets::JsBundleRegistration {
-                location: $crate::__internal::assets::AssetSourceLocation {
-                    manifest_dir: env!("CARGO_MANIFEST_DIR"),
-                    file: file!(),
-                    line: line!(),
-                    column: column!(),
-                },
-                js_file: $js_file,
-                contents: include_str!($js_file),
-            }
-        }
-
-        $crate::components::JsBundle::__new(
-            $crate::__internal::assets::AssetSourceLocation {
+    ($file:expr $(;)?) => {{
+        const BUNDLE: $crate::__internal::assets::Bundle = $crate::__internal::assets::Bundle {
+            location: $crate::__internal::assets::AssetSourceLocation {
                 manifest_dir: env!("CARGO_MANIFEST_DIR"),
                 file: file!(),
                 line: line!(),
                 column: column!(),
             },
-            $js_file,
-            include_str!($js_file),
-        )
+            kind: $crate::__internal::assets::BundleKind::Js,
+            file: $file,
+            contents: $crate::__internal::assets::include_js_source!($file),
+        };
+        $crate::__internal::inventory::submit! { BUNDLE }
+
+        $crate::components::JsBundle::__new(BUNDLE)
     }};
 }
 
@@ -993,127 +623,47 @@ macro_rules! include_svg_sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::__internal::assets::AssetSourceLocation;
 
-    fn test_js_modules() -> Vec<bundle::VirtualModule> {
-        vec![bundle::VirtualModule::new(
-            RUNTIME_ENTRY_MODULE,
-            "console.log('hi');",
-        )]
-    }
-
-    #[test]
-    fn datastar_modules_skip_tracking_when_no_config_is_provided() {
-        let modules = datastar_modules(None).expect("datastar modules should build");
-        let runtime_entry = modules
-            .iter()
-            .find(|module| module.specifier == RUNTIME_ENTRY_MODULE)
-            .expect("runtime entry module should be present");
-
-        assert!(runtime_entry.content.contains("./datastar-entry"));
-        assert!(runtime_entry.content.contains("./ssr-stream"));
-        assert!(
-            modules
-                .iter()
-                .any(|module| module.specifier == SSR_STREAM_MODULE)
-        );
-        assert_eq!(
-            runtime_entry.content.contains("./ssr-stream-subsecond"),
-            include_subsecond_stream_runtime()
-        );
-        assert_eq!(
-            modules
-                .iter()
-                .any(|module| module.specifier == SSR_STREAM_SUBSECOND_MODULE),
-            include_subsecond_stream_runtime()
-        );
-        assert_eq!(
-            runtime_entry.content.starts_with("import './diagnose';"),
-            cfg!(debug_assertions)
-        );
-        assert_eq!(
-            runtime_entry.content.contains("./form-submit-warning"),
-            cfg!(debug_assertions)
-        );
-        assert_eq!(
-            modules
-                .iter()
-                .any(|module| module.specifier == FORM_SUBMIT_WARNING_MODULE),
-            cfg!(debug_assertions)
-        );
-        assert!(!runtime_entry.content.contains("./track-plugin"));
-        assert!(
-            modules
-                .iter()
-                .all(|module| module.specifier != TRACK_PLUGIN_MODULE)
-        );
-        assert!(
-            modules
-                .iter()
-                .all(|module| module.specifier != TRACK_CONFIG_MODULE)
-        );
-    }
-
-    #[test]
-    fn datastar_modules_include_tracking_when_config_is_provided() {
-        let track = TrackConfig::new("/_track").service("svc");
-        let modules = datastar_modules(Some(&track)).expect("datastar modules should build");
-        let runtime_entry = modules
-            .iter()
-            .find(|module| module.specifier == RUNTIME_ENTRY_MODULE)
-            .expect("runtime entry module should be present");
-        let track_config = modules
-            .iter()
-            .find(|module| module.specifier == TRACK_CONFIG_MODULE)
-            .expect("track config module should be present");
-
-        assert!(runtime_entry.content.contains("./track-plugin"));
-        assert!(runtime_entry.content.contains("./ssr-stream"));
-        assert!(
-            modules
-                .iter()
-                .any(|module| module.specifier == TRACK_PLUGIN_MODULE)
-        );
-        assert!(track_config.content.contains("/_track"));
-        assert!(track_config.content.contains("svc"));
-    }
-
-    #[test]
-    fn bundles_vendor_datastar_runtime() {
-        let modules = datastar_modules(None).expect("datastar modules should build");
-        let bundle = bundle::bundle(
-            RUNTIME_ENTRY_MODULE,
-            modules,
-            bundle::BundleOptions::runtime(),
-        )
-        .expect("vendored datastar runtime should bundle");
-
-        assert!(!bundle.is_empty());
-        for diagnostic_code in ["/cheers/diagnostics", "patch_target_missing"] {
-            assert_eq!(
-                bundle.contains(diagnostic_code),
-                cfg!(debug_assertions),
-                "{diagnostic_code}"
-            );
+    const fn css_bundle(file: &'static str, contents: &'static str) -> Bundle {
+        Bundle {
+            location: AssetSourceLocation {
+                manifest_dir: "/workspace/app",
+                file: "src/main.rs",
+                line: 1,
+                column: 1,
+            },
+            kind: BundleKind::Css,
+            file,
+            contents,
         }
     }
 
-    #[test]
-    fn runtime_hash_covers_vendored_datastar_modules() {
-        let modules = test_js_modules();
-        let hash = runtime_hash(&modules, &[("engine/engine", "export const a = 1")]);
+    fn runtime_text(track: Option<&TrackConfig>) -> String {
+        let runtime = runtime_script(track).expect("runtime should build");
+        String::from_utf8(runtime.into()).expect("runtime should be UTF-8")
+    }
 
-        assert_eq!(
-            hash,
-            runtime_hash(&modules, &[("engine/engine", "export const a = 1")])
-        );
-        assert_ne!(
-            hash,
-            runtime_hash(&modules, &[("engine/engine", "export const a = 2")])
-        );
-        assert_ne!(
-            hash,
-            runtime_hash(&[], &[("engine/engine", "export const a = 1")])
-        );
+    #[test]
+    fn runtime_contains_diagnostics_in_debug_builds() {
+        let runtime = runtime_text(None);
+
+        for code in ["/cheers/diagnostics", "patch_target_missing"] {
+            assert_eq!(runtime.contains(code), cfg!(debug_assertions), "{code}");
+        }
+        assert!(!runtime.contains("__cheersTrackConfig"));
+    }
+
+    #[test]
+    fn runtime_defines_the_tracking_config_it_uses() {
+        let track = TrackConfig::new("/_track").service("svc");
+        let runtime = runtime_text(Some(&track));
+
+        let config = r#"const __cheersTrackConfig={"endpoint":"/_track","service":"svc"};"#;
+        let bundle = runtime
+            .strip_prefix(config)
+            .expect("the config should come first");
+        assert!(bundle.contains("__cheersTrackConfig.endpoint"));
     }
 
     #[cfg(debug_assertions)]
@@ -1195,58 +745,23 @@ mod tests {
         }
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn uses_hashed_css_bundle_urls_and_hardcoded_runtime_url_for_dev_builds() {
-        let location = AssetSourceLocation {
-            manifest_dir: "/workspace/app",
-            file: "src/main.rs",
-            line: 1,
-            column: 1,
-        };
+    fn bundle_paths_depend_on_the_contents_in_release_builds() {
+        let path = make_bundle_path(&css_bundle("main.css", "body { color: black; }"));
+        assert!(path.starts_with("/assets/") && path.ends_with(".css"));
 
-        let got = make_css_bundle_path(location, "main.css", "body { height: 100vh; }");
-        assert!(got.starts_with("/assets/"));
-        assert!(got.ends_with(".css"));
-        assert_ne!(got, "/assets/bundle.css");
-        assert_eq!(public_asset_url(&got), format!("/cheers{got}"));
+        let changed = make_bundle_path(&css_bundle("main.css", "body { color: red; }"));
+        assert_eq!(path == changed, cfg!(debug_assertions));
 
-        let changed_contents = make_css_bundle_path(location, "main.css", "body { color: red; }");
-        assert_eq!(got, changed_contents);
-
-        let other_file = make_css_bundle_path(location, "other.css", "body { height: 100vh; }");
-        assert_ne!(got, other_file);
-
-        let want = "/assets/datastar.js";
-        let got = make_js_path(&test_js_modules());
-        assert_eq!(got, want);
+        let other_file = make_bundle_path(&css_bundle("other.css", "body { color: black; }"));
+        assert_ne!(path, other_file);
     }
 
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn uses_stable_hash_url_for_release_builds() {
-        let location = AssetSourceLocation {
-            manifest_dir: "/workspace/app",
-            file: "src/main.rs",
-            line: 1,
-            column: 1,
-        };
-
-        let got = make_css_bundle_path(location, "main.css", "body { color: black; }");
-        assert!(got.starts_with("/assets/"));
-        assert!(got.ends_with(".css"));
-        assert_ne!(got, "/assets/bundle.css");
-
-        let same = make_css_bundle_path(location, "main.css", "body { color: black; }");
-        assert_eq!(got, same);
-
-        let changed_contents = make_css_bundle_path(location, "main.css", "body { color: red; }");
-        assert_ne!(got, changed_contents);
-
-        let got = make_js_path(&test_js_modules());
-        assert!(got.starts_with("/assets/"));
-        assert!(got.ends_with(".js"));
-        assert_ne!(got, "/assets/datastar.js");
+    fn runtime_path_depends_on_the_contents_in_release_builds() {
+        let path = make_js_path(b"a()");
+        assert!(path.starts_with("/assets/") && path.ends_with(".js"));
+        assert_eq!(path == make_js_path(b"b()"), cfg!(debug_assertions));
     }
 
     #[cfg(not(debug_assertions))]
@@ -1271,13 +786,30 @@ mod tests {
         );
     }
 
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn minifies_css_in_release_builds() {
-        let result = make_stylesheet("body { color: black; }").unwrap();
-        assert_eq!(result, "body{color:#000}");
-    }
+    fn release_builds_embed_minified_bundles() {
+        let css = include_css!("../../../tests/fixtures/page.css");
+        let css_by_absolute_path = include_css!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/page.css"
+        ));
+        let js = include_js_bundle!("../../../tests/fixtures/app_bundle.js");
 
+        let (want_css, want_js) = if cfg!(debug_assertions) {
+            (
+                include_str!("../../../tests/fixtures/page.css"),
+                include_str!("../../../tests/fixtures/app_bundle.js"),
+            )
+        } else {
+            (
+                ".__cheers_test_page_css{color:teal}",
+                "window.__cheers_test_app_bundle={loaded:true};",
+            )
+        };
+        assert_eq!(css.0.contents, want_css);
+        assert_eq!(css_by_absolute_path.0.contents, want_css);
+        assert_eq!(js.0.contents, want_js);
+    }
     #[cfg(feature = "subsecond")]
     #[test]
     fn hot_patches_replace_the_sprites_of_their_crate() {

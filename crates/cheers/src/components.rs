@@ -3,9 +3,10 @@ use std::fmt::{Debug, Display};
 use macros::Cheers;
 
 use crate::{
+    __internal::assets::Bundle,
     context::{AttributeValue, Context, Element},
     render::{Buffer, Render},
-    router::{css_bundle_url, js_bundle_url, js_url, svg_sprite_url},
+    router::{bundle_url, js_url, svg_sprite_url},
 };
 
 /// Renders `<!DOCTYPE html>`.
@@ -273,30 +274,18 @@ pub(crate) fn render_cheers_iterate_script_to(
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
-pub struct CssBundle {
-    pub(crate) location: crate::__internal::assets::AssetSourceLocation,
-    pub(crate) css_file: &'static str,
-    pub(crate) contents: &'static str,
-}
+pub struct CssBundle(pub(crate) Bundle);
 
 impl CssBundle {
     #[doc(hidden)]
-    pub const fn __new(
-        location: crate::__internal::assets::AssetSourceLocation,
-        css_file: &'static str,
-        contents: &'static str,
-    ) -> Self {
-        Self {
-            location,
-            css_file,
-            contents,
-        }
+    pub const fn __new(bundle: Bundle) -> Self {
+        Self(bundle)
     }
 }
 
 impl Render for CssBundle {
     fn render_to(&self, buffer: &mut Buffer<crate::context::Element>) {
-        let link = format!(r#"<link rel="stylesheet" href="{}">"#, css_bundle_url(self));
+        let link = format!(r#"<link rel="stylesheet" href="{}">"#, bundle_url(&self.0));
         // XSS SAFETY: CSS URL is computed by us
         buffer.dangerously_get_string().push_str(&link);
     }
@@ -317,24 +306,12 @@ impl Render for CssBundle {
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
-pub struct JsBundle {
-    pub(crate) location: crate::__internal::assets::AssetSourceLocation,
-    pub(crate) js_file: &'static str,
-    pub(crate) contents: &'static str,
-}
+pub struct JsBundle(pub(crate) Bundle);
 
 impl JsBundle {
     #[doc(hidden)]
-    pub const fn __new(
-        location: crate::__internal::assets::AssetSourceLocation,
-        js_file: &'static str,
-        contents: &'static str,
-    ) -> Self {
-        Self {
-            location,
-            js_file,
-            contents,
-        }
+    pub const fn __new(bundle: Bundle) -> Self {
+        Self(bundle)
     }
 }
 
@@ -343,7 +320,7 @@ impl Render for JsBundle {
         let script = format!(
             r#"<script{} src="{}"></script>"#,
             crate::csp::nonce_attribute(),
-            js_bundle_url(self)
+            bundle_url(&self.0)
         );
         // XSS SAFETY: JS bundle URL is computed by us
         buffer.dangerously_get_string().push_str(&script);

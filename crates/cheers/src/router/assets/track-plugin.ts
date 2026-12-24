@@ -1,12 +1,14 @@
 import { action } from "@engine";
 import type { ActionContext } from "@engine/types";
-import config from "./track-config";
 
 type TrackConfig = {
   endpoint: string;
   service?: string;
   release?: string;
 };
+
+/** Defined by the router in front of this bundle. */
+declare const __cheersTrackConfig: TrackConfig;
 
 type TrackContext = {
   view_id: string;
@@ -66,8 +68,6 @@ function context(): TrackContext {
     ...(window.location.hash ? { hash: window.location.hash } : {}),
   };
 }
-
-const CONFIG: TrackConfig = config;
 
 const FLUSH_DELAY_MS = 500;
 const MAX_RETRY_DELAY_MS = 60_000;
@@ -257,15 +257,15 @@ async function post(
   maxKeepaliveBytes: number,
 ): Promise<Response | undefined> {
   const envelope = JSON.stringify({
-    service: CONFIG.service,
-    release: CONFIG.release,
+    service: __cheersTrackConfig.service,
+    release: __cheersTrackConfig.release,
     sent_at_ms: Date.now(),
   });
   const body = encoder.encode(
     `${envelope.slice(0, -1)},"items":[${items.map((item) => item.json).join(",")}]}`,
   );
   const request = (keepalive: boolean) =>
-    fetch(CONFIG.endpoint, {
+    fetch(__cheersTrackConfig.endpoint, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,

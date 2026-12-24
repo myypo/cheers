@@ -5,4 +5,8 @@ extend-ignore-re = [
 ]
 
 [files]
-extend-exclude = ["vendor", "crates/ast/src/validation/table.rs"]
+extend-exclude = [
+  "vendor",
+  "crates/ast/src/validation/table.rs",
+  "crates/cheers/src/router/assets/runtime",
+]

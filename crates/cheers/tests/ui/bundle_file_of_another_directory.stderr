@@ -1,0 +1,25 @@
+error[E0080]: evaluation panicked: `fixtures/dark.css` is put together by a macro in another directory than its caller; have the caller pass the whole path
+ --> tests/ui/fixtures/themes.rs
+  |
+  |         cheers::include_css!(concat!("fixtures/", $name, ".css"))
+  |                              ^^^^^^ evaluation of `OTHER_FILE::BUNDLE::_` failed here
+  |
+ ::: tests/ui/bundle_file_of_another_directory.rs:8:31
+  |
+8 | const OTHER_FILE: CssBundle = theme!("dark");
+  |                               -------------- in this macro invocation
+  |
+  = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `theme` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: `fixtures/light.css` is put together by a macro in another directory than its caller; have the caller pass the whole path
+ --> tests/ui/fixtures/themes.rs
+  |
+  |         cheers::include_css!(concat!("fixtures/", $name, ".css"))
+  |                              ^^^^^^ evaluation of `NO_FILE::BUNDLE::_` failed here
+  |
+ ::: tests/ui/bundle_file_of_another_directory.rs:9:28
+  |
+9 | const NO_FILE: CssBundle = theme!("light");
+  |                            --------------- in this macro invocation
+  |
+  = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `theme` (in Nightly builds, run with -Z macro-backtrace for more info)

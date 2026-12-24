@@ -35,23 +35,22 @@ where
 ///
 /// There is no Zstandard copy: Brotli's is smaller, and browsers that accept Zstandard accept
 /// Brotli too. Other clients get theirs from [`compress`].
-pub fn precompressed<S>(headers: HeaderMap, contents: String) -> io::Result<MethodRouter<S>>
+pub fn precompressed<S>(headers: HeaderMap, contents: Bytes) -> io::Result<MethodRouter<S>>
 where
     S: Clone + Send + Sync + 'static,
 {
     let mut gzip = GzEncoder::new(Vec::new(), Compression::best());
-    gzip.write_all(contents.as_bytes())?;
+    gzip.write_all(&contents)?;
     let gzip = Bytes::from(gzip.finish()?);
 
     let mut brotli = Vec::new();
     brotli::BrotliCompress(
-        &mut contents.as_bytes(),
+        &mut &contents[..],
         &mut brotli,
         &BrotliEncoderParams::default(),
     )?;
     let brotli = Bytes::from(brotli);
 
-    let contents = Bytes::from(contents);
     let select_copy = move |mut response: Response| {
         let encoding = response.headers().get(header::CONTENT_ENCODING);
         let copy = match encoding.map(HeaderValue::as_bytes) {
@@ -303,12 +302,13 @@ mod tests {
 
     #[tokio::test]
     async fn precompressed_assets_are_served_in_the_encoding_the_client_prefers() {
-        let script = include_str!("assets/track-plugin.ts").to_owned();
+        let script = include_str!("assets/track-plugin.ts");
         let headers = HeaderMap::from_iter([(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/javascript"),
         )]);
-        let asset = precompressed(headers, script.clone()).expect("asset should compress");
+        let asset = precompressed(headers, Bytes::from_static(script.as_bytes()))
+            .expect("asset should compress");
         let app = compress(Router::new().route("/", asset));
 
         for (accept_encoding, want) in [
@@ -343,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn precompressed_assets_answer_other_methods_without_their_body() {
         let asset =
-            precompressed(HeaderMap::new(), PAGE.repeat(10)).expect("asset should compress");
+            precompressed(HeaderMap::new(), PAGE.repeat(10).into()).expect("asset should compress");
         let app = compress(Router::new().route("/", asset));
 
         for (method, want_status, want_encoding) in [

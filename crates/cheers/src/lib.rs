@@ -39,7 +39,6 @@ mod macro_doctests {
 }
 
 mod async_stream;
-mod bundle;
 pub mod components;
 mod context;
 pub mod csp;

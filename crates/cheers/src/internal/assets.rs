@@ -1,3 +1,12 @@
+#[cfg(debug_assertions)]
+pub use asset_macros::{
+    include_checked_css as include_css_source, include_checked_js as include_js_source,
+};
+#[cfg(not(debug_assertions))]
+pub use asset_macros::{
+    include_minified_css as include_css_source, include_minified_js as include_js_source,
+};
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AssetSourceLocation {
     pub manifest_dir: &'static str,
@@ -6,23 +15,22 @@ pub struct AssetSourceLocation {
     pub column: u32,
 }
 
-#[derive(Debug)]
-pub struct CssBundleRegistration {
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum BundleKind {
+    Css,
+    Js,
+}
+
+/// A stylesheet or script of the app, minified in release builds.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Bundle {
     pub location: AssetSourceLocation,
-    pub css_file: &'static str,
+    pub kind: BundleKind,
+    pub file: &'static str,
     pub contents: &'static str,
 }
 
-inventory::collect!(CssBundleRegistration);
-
-#[derive(Debug)]
-pub struct JsBundleRegistration {
-    pub location: AssetSourceLocation,
-    pub js_file: &'static str,
-    pub contents: &'static str,
-}
-
-inventory::collect!(JsBundleRegistration);
+inventory::collect!(Bundle);
 
 #[derive(Debug)]
 pub struct SvgSpriteRegistration {

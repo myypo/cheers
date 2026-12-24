@@ -8,7 +8,7 @@ use std::{fs, time::Duration};
 use axum::{Router, response::Html, routing::get};
 use cheers::{
     __internal::{
-        assets::{AssetSourceLocation, CssBundleRegistration, JsBundleRegistration},
+        assets::{AssetSourceLocation, Bundle, BundleKind},
         inventory,
     },
     Raw,
@@ -28,16 +28,25 @@ const LOCATION: AssetSourceLocation = AssetSourceLocation {
 
 const PAGE_CSS_FILE: &str = "dist/css/page.css";
 
-inventory::submit! { CssBundleRegistration { location: LOCATION, css_file: "base.css", contents: "" } }
-inventory::submit! { CssBundleRegistration { location: LOCATION, css_file: PAGE_CSS_FILE, contents: "" } }
-inventory::submit! { CssBundleRegistration { location: LOCATION, css_file: "late/late.css", contents: "" } }
-inventory::submit! { JsBundleRegistration { location: LOCATION, js_file: "page.js", contents: "" } }
-inventory::submit! { JsBundleRegistration { location: LOCATION, js_file: "other.js", contents: "" } }
+const fn bundle(kind: BundleKind, file: &'static str) -> Bundle {
+    Bundle {
+        location: LOCATION,
+        kind,
+        file,
+        contents: "",
+    }
+}
 
-const BASE_CSS: CssBundle = CssBundle::__new(LOCATION, "base.css", "");
-const PAGE_CSS: CssBundle = CssBundle::__new(LOCATION, PAGE_CSS_FILE, "");
-const LATE_CSS: CssBundle = CssBundle::__new(LOCATION, "late/late.css", "");
-const PAGE_JS: JsBundle = JsBundle::__new(LOCATION, "page.js", "");
+inventory::submit! { bundle(BundleKind::Css, "base.css") }
+inventory::submit! { bundle(BundleKind::Css, PAGE_CSS_FILE) }
+inventory::submit! { bundle(BundleKind::Css, "late/late.css") }
+inventory::submit! { bundle(BundleKind::Js, "page.js") }
+inventory::submit! { bundle(BundleKind::Js, "other.js") }
+
+const BASE_CSS: CssBundle = CssBundle::__new(bundle(BundleKind::Css, "base.css"));
+const PAGE_CSS: CssBundle = CssBundle::__new(bundle(BundleKind::Css, PAGE_CSS_FILE));
+const LATE_CSS: CssBundle = CssBundle::__new(bundle(BundleKind::Css, "late/late.css"));
+const PAGE_JS: JsBundle = JsBundle::__new(bundle(BundleKind::Js, "page.js"));
 
 /// Counts page loads and lets the test cut the live-reload connection.
 const PREPARE: &str = r#"<script>
@@ -247,9 +256,9 @@ async fn a_page_follows_its_assets_and_sources() {
             })
             .await?;
 
-            write(PAGE_CSS_FILE, "p { color: red; } }");
+            fs::write(PAGE_CSS_FILE, [0xff]).expect("write a file that is not UTF-8");
             let broken = wait_for(&app, "the error", |it| !it.logged.is_empty()).await?;
-            assert!(broken.logged.contains("parsing css"), "{broken:?}");
+            assert!(broken.logged.contains("Error reading"), "{broken:?}");
             assert_eq!(broken.color, BLUE);
             assert_eq!(broken.stylesheets.len(), 3);
 

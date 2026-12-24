@@ -8,6 +8,8 @@ This crate vendors and/or bundles Datastar runtime code.
 - License: MIT
 - License text: [`LICENSES/datastar-MIT.txt`](LICENSES/datastar-MIT.txt)
 
+`src/router/assets/runtime` contains this code, bundled and minified together with Cheers' own.
+
 The crate also preserves Datastar's vendored license at [`vendor/datastar/LICENSE.md`](vendor/datastar/LICENSE.md).
 
 `vendor/datastar/src` is upstream's `library/src` without `rocket` and the Rocket and aliased bundles.
