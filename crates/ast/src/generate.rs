@@ -9,8 +9,7 @@ use syn::{
 };
 
 use super::{
-    AttributeValueNode, DataModifierPart, DataModifiers, ElementNode, Nodes, SyntaxStatic,
-    UnquotedName,
+    AttributeValueNode, DataModifierPart, DataModifiers, ElementNode, Nodes, UnquotedName,
 };
 use crate::validation;
 
@@ -104,11 +103,11 @@ pub fn async_scope_ident() -> Ident {
     Ident::new("__cheers_async_scope", Span::mixed_site())
 }
 
-pub fn lazy<T: Parse + Generate + SyntaxStatic>(tokens: TokenStream) -> Result<TokenStream, Error> {
+pub fn lazy<T: Parse + Generate>(tokens: TokenStream) -> Result<TokenStream, Error> {
     lazy_with_flavour::<T>(tokens, NodeFlavour::Html)
 }
 
-pub fn lazy_with_flavour<T: Parse + Generate + SyntaxStatic>(
+pub fn lazy_with_flavour<T: Parse + Generate>(
     tokens: TokenStream,
     flavour: NodeFlavour,
 ) -> Result<TokenStream, Error> {
@@ -116,7 +115,6 @@ pub fn lazy_with_flavour<T: Parse + Generate + SyntaxStatic>(
     let mut g = Generator::new_closure(T::CONTEXT, flavour, &mut state);
 
     let mut input = syn::parse2::<T>(tokens)?;
-    let syntax_static = input.is_static();
     g.push(&mut input);
 
     let block = g.finish();
@@ -141,54 +139,22 @@ pub fn lazy_with_flavour<T: Parse + Generate + SyntaxStatic>(
                         #buffer_ident: &mut ::cheers::prelude::Buffer<#marker_ident>,
                         #async_scope_ident: &::cheers::__internal::async_streams::AsyncScope,
                     | {
-                        ::cheers::__internal::subsecond::call(|| {
-                            #block
-                        })
+                        #block
                     }
                 )
             }
         }
     } else {
-        let lazy = if !syntax_static {
-            // Dynamic render bodies can contain arbitrary Rust expressions. Keep them as normal
-            // closures instead of guessing whether their paths capture caller locals.
-            quote! {
-                ::cheers::prelude::Lazy::<_, #marker_ident>::dangerously_create(
-                    move |#buffer_ident: &mut ::cheers::prelude::Buffer<#marker_ident>| {
-                        ::cheers::__internal::subsecond::call(|| {
-                            #block
-                        })
-                    }
-                )
-            }
-        } else {
-            // Syntactically static render bodies cannot reference caller locals. Coerce the
-            // generated closure into a real function pointer so Subsecond has a precise hot
-            // boundary.
-            quote! {
-                {
-                    let __cheers_subsecond_hot_render: fn(&mut ::cheers::prelude::Buffer<#marker_ident>) = |#buffer_ident| {
-                        #block
-                    };
-
-                    ::cheers::prelude::Lazy::<_, #marker_ident>::dangerously_create(
-                        move |#buffer_ident: &mut ::cheers::prelude::Buffer<#marker_ident>| {
-                            ::cheers::__internal::subsecond::hot_call(
-                                __cheers_subsecond_hot_render,
-                                (#buffer_ident,),
-                            );
-                        }
-                    )
-                }
-            }
-        };
-
         quote! {
             {
                 use ::cheers::validation::attribute_traits::*;
                 #(#borrow_captures)*
 
-                #lazy
+                ::cheers::prelude::Lazy::<_, #marker_ident>::dangerously_create(
+                    move |#buffer_ident: &mut ::cheers::prelude::Buffer<#marker_ident>| {
+                        #block
+                    }
+                )
             }
         }
     };

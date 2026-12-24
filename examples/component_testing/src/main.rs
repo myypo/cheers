@@ -183,6 +183,14 @@ where
         .route("/components/briefing", get(briefing_component::<S>))
 }
 
+fn app<S>(ctx: Ctx<S>) -> Result<Router, cheers::router::Error>
+where
+    S: StaffTheMiningCrew + 'static,
+{
+    let router = cheers::router::new(routes::<S>(), cheers::router::Config::default())?;
+    Ok(router.with_state(ctx))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let staffing: &'static InMemoryMineStaffing =
@@ -209,11 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })));
     let ctx = Ctx { staffing };
 
-    let app = cheers::router::new(
-        routes::<InMemoryMineStaffing>(),
-        cheers::router::Config::default(),
-    )?
-    .with_state(ctx);
+    let app = cheers::subsecond::router(ctx, app)?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     axum::serve(listener, app).await?;
@@ -285,14 +289,7 @@ mod tests {
 
     #[tokio::test]
     async fn page_uses_the_injected_staffing_usecase() {
-        let app = cheers::router::new(
-            routes::<ScriptedMineStaffing>(),
-            cheers::router::Config::default(),
-        )
-        .expect("create test app")
-        .with_state(scripted_ctx());
-
-        let app = cheers::test::App::new(app)
+        let app = cheers::test::App::new(app(scripted_ctx()).expect("create test app"))
             .await
             .expect("start browser app");
 
@@ -339,14 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn briefing_component_route_uses_the_injected_staffing_usecase() {
-        let app = cheers::router::new(
-            routes::<ScriptedMineStaffing>(),
-            cheers::router::Config::default(),
-        )
-        .expect("create test app")
-        .with_state(scripted_ctx());
-
-        let app = cheers::test::App::new(app)
+        let app = cheers::test::App::new(app(scripted_ctx()).expect("create test app"))
             .await
             .expect("start browser app");
 

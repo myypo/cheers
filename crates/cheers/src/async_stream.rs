@@ -22,7 +22,6 @@ pub struct StaticAsyncKey {
     pub key: &'static str,
     pub template_start: &'static str,
     pub script: &'static str,
-    pub island_open: &'static str,
 }
 
 #[doc(hidden)]
@@ -73,21 +72,6 @@ impl AsyncKey {
                 out.push_str("-s\">__ssrStream('");
                 out.push_str(key);
                 out.push_str("')</script>");
-            }
-        }
-    }
-
-    #[doc(hidden)]
-    #[inline]
-    pub fn write_island_open(&self, out: &mut String) {
-        match self {
-            Self::Static(key) => out.push_str(key.island_open),
-            Self::Dynamic(key) => {
-                out.push_str("<div data-cheers-async-root=\"");
-                out.push_str(key);
-                out.push_str("\" data-ssr=\"");
-                out.push_str(key);
-                out.push_str("\">");
             }
         }
     }
@@ -256,17 +240,14 @@ mod tests {
         key: "Ab3_xQ",
         template_start: "<template data-ssr=\"Ab3_xQ-t\">",
         script: "</template><script data-ssr=\"Ab3_xQ-s\">__ssrStream('Ab3_xQ')</script>",
-        island_open: "<div data-cheers-async-root=\"Ab3_xQ\" data-ssr=\"Ab3_xQ\">",
     };
 
-    fn markers(key: &AsyncKey) -> [String; 3] {
+    fn markers(key: &AsyncKey) -> [String; 2] {
         let mut template_start = String::new();
         let mut script = String::new();
-        let mut island_open = String::new();
         key.write_template_start(&mut template_start);
         key.write_script(&mut script);
-        key.write_island_open(&mut island_open);
-        [template_start, script, island_open]
+        [template_start, script]
     }
 
     #[test]

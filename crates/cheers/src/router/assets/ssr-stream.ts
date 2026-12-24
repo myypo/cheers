@@ -1,6 +1,6 @@
 import { diagnose } from "./diagnose";
 
-export function attrSelector(name: string, value: string): string {
+function attrSelector(name: string, value: string): string {
   return (
     "[" +
     name +
@@ -12,10 +12,11 @@ export function attrSelector(name: string, value: string): string {
   );
 }
 
-function ssrStream(key: string): void {
-  const template = document.querySelector(attrSelector("data-ssr", key + "-t"));
-  const target = document.querySelector(attrSelector("data-ssr", key));
-  const script = document.querySelector(attrSelector("data-ssr", key + "-s"));
+/** Replaces the fallback of the `@async` block `key` in `root` with its streamed content. */
+export function ssrStream(key: string, root: ParentNode = document): void {
+  const template = root.querySelector(attrSelector("data-ssr", key + "-t"));
+  const target = root.querySelector(attrSelector("data-ssr", key));
+  const script = root.querySelector(attrSelector("data-ssr", key + "-s"));
 
   if (!(template instanceof HTMLTemplateElement) || !target) {
     console.warn("Cheers async stream target missing", key);

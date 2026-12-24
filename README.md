@@ -147,15 +147,19 @@ async fn forge_record(_: State<Ctx>, Form(form): Form<DwarfListForm>) -> PatchEl
         })
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = cheers::router::new(
+fn app(ctx: Ctx) -> Result<Router, cheers::router::Error> {
+    let router = cheers::router::new(
         Router::new()
             .route("/", get(hall_of_ancestors))
             .action::<ForgeRecordAction>(),
         cheers::router::Config::default(),
-    )?
-    .with_state(Ctx);
+    )?;
+    Ok(router.with_state(ctx))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = cheers::subsecond::router(Ctx, app)?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     axum::serve(listener, app).await?;
@@ -170,16 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn forge_record_action_updates_the_page() {
-        let app = cheers::router::new(
-            Router::new()
-                .route("/", get(hall_of_ancestors))
-                .action::<ForgeRecordAction>(),
-            cheers::router::Config::default(),
-        )
-        .expect("create test app")
-        .with_state(Ctx);
-
-        let app = cheers::test::App::new(app)
+        let app = cheers::test::App::new(app(Ctx).expect("create test app"))
             .await
             .expect("start browser app");
 
@@ -220,6 +215,16 @@ mod tests {
 }
 ```
 <!-- readme-app:end -->
+
+## Hot reload
+
+In debug builds, open pages follow the files you save: stylesheets are swapped in place, and changed
+scripts and rebuilt apps reload the page. Rebuilding is up to you, for example with `cargo watch`.
+
+`cargo cheers subsecond` also rebuilds. It patches the running app without restarting it, and pages
+keep their signals and inputs. It needs [`dioxus-cli`](https://crates.io/crates/dioxus-cli), and the
+app has to create its router with `cheers::subsecond::router`, as above. Restart it after changing
+the type of the router's state or a type inside it, which can crash the running app.
 
 ## Tracking
 

@@ -131,70 +131,12 @@ const SUBSECOND_LIVE_RELOAD: &str = r#"
     }
   }
 
-  async function patchAsyncIslands() {
-    const roots = Array.from(document.querySelectorAll("[data-cheers-async-root]"));
-    const keys = Array.from(new Set(
-      roots.map((root) => root.getAttribute("data-cheers-async-root")).filter(Boolean)
-    ));
-    if (!keys.length) return { patched: false, complete: false };
-
-    const response = await fetch("/cheers/async-islands/render", {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        "content-type": "application/json",
-        "cache-control": "no-cache"
-      },
-      body: JSON.stringify({ keys })
-    });
-    if (!response.ok) return { patched: false, complete: false };
-
-    const payload = await response.json();
-    const islands = payload && Array.isArray(payload.islands) ? payload.islands : [];
-    if (!islands.length) return { patched: false, complete: false };
-
-    const expectedKeys = new Set(keys);
-    const patchedKeys = new Set();
-    for (const island of islands) {
-      if (!island || !island.key || !expectedKeys.has(island.key)) continue;
-      const selector = window.__cheersSsrAttrSelector("data-cheers-async-root", island.key);
-      const matchingRoots = Array.from(document.querySelectorAll(selector));
-      if (!matchingRoots.length) continue;
-      if (!applyDatastarPatch(selector, island.html || "")) {
-        for (const root of matchingRoots) {
-          root.innerHTML = island.html || "";
-        }
-      }
-      patchedKeys.add(island.key);
-    }
-
-    if (patchedKeys.size) {
-      console.log("Cheers Subsecond hot reload patched async islands without restarting their streams");
-    }
-    return {
-      patched: patchedKeys.size > 0,
-      complete: keys.every((key) => patchedKeys.has(key))
-    };
-  }
-
-  function bodyContainsOnlyAsyncIslands() {
-    const visibleChildren = Array.from(document.body.children).filter((el) => {
-      return !el.matches('script[data-cheers-runtime], script[data-ssr$="-s"], template[data-ssr$="-t"]');
-    });
-    return visibleChildren.length > 0 && visibleChildren.every((el) => {
-      return el.hasAttribute("data-cheers-async-root") || !!el.closest("[data-cheers-async-root]");
-    });
-  }
-
   async function morphCurrentPage() {
     if (morphing) return;
     morphing = true;
     let lastMessage = "rebuilt output is not visible yet";
 
     try {
-      const asyncPatch = await patchAsyncIslands();
-      if (asyncPatch.patched && asyncPatch.complete && bodyContainsOnlyAsyncIslands()) return;
-
       for (let attempt = 0; attempt < 60; attempt += 1) {
         try {
           const doc = await fetchCurrentDocument();

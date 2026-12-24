@@ -386,7 +386,6 @@ fn scripts_render_subsecond_morph_hot_reload_client() {
     assert!(rendered.contains("signal: controller.signal"));
     assert!(rendered.contains("timed out waiting for rebuilt HTML"));
     assert!(rendered.contains("CheersDocumentFetchTimeout"));
-    assert!(rendered.contains("asyncPatch.patched && asyncPatch.complete"));
     assert!(!rendered.contains("Cheers reload event received, reloading page"));
 }
 
@@ -1818,192 +1817,61 @@ async fn nested_async_in_repeated_parent_gets_distinct_keys() {
     assert!(all.contains("<div>inner 1</div>"), "{chunks:?}");
 }
 
-#[cfg(all(debug_assertions, feature = "subsecond"))]
 #[tokio::test]
-async fn async_block_gets_hot_root_without_cached_syntax() {
-    async fn main_page() -> cheers::prelude::AsyncLazy<impl AsyncRender> {
-        html! {
-            Base {
-                article {
-                    @async {
-                        @let data = async { String::from("Here!") }.await;
-                        div { (data.as_str()) }
-                    } @else {
-                        div { "Wait for it..." }
-                    }
-                }
-            }
+async fn subsecond_router_serves_the_built_router() {
+    fn app(greeting: &'static str) -> Result<axum::Router, &'static str> {
+        if greeting.is_empty() {
+            return Err("no greeting");
         }
+        async fn greet(State(greeting): State<&'static str>) -> &'static str {
+            greeting
+        }
+        Ok(axum::Router::new()
+            .route("/greet", axum::routing::get(greet))
+            .with_state(greeting))
     }
 
-    let mut result = main_page()
-        .await
-        .into_response()
-        .into_body()
-        .into_data_stream();
-    let got = next_axum_chunk(&mut result).await;
-    let key = got
-        .split("data-cheers-async-root=\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("async fallback should contain a hot async root key")
-        .to_owned();
-    assert!(got.contains("Wait for it..."), "{got}");
-
-    let got = next_axum_chunk(&mut result).await;
-    assert!(got.contains("<div>Here!</div>"), "{got}");
-
-    let islands = cheers::__internal::async_islands::render(std::slice::from_ref(&key));
-    assert!(
-        islands.is_empty(),
-        "data-dependent async blocks should not retain resolved values implicitly"
-    );
-
-    let response = cheers_router()
-        .oneshot(
-            axum::http::Request::post("/cheers/async-islands/render")
-                .header("host", "127.0.0.1:8080")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "keys": [key.clone()] }).to_string(),
-                ))
-                .expect("request should build"),
-        )
-        .await
-        .expect("async island endpoint should respond");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_axum_body(response).await;
-    assert!(body.contains("\"islands\""), "{body}");
-    assert!(!body.contains("<div>Here!</div>"), "{body}");
-}
-
-#[cfg(all(debug_assertions, feature = "subsecond"))]
-#[tokio::test]
-async fn async_block_registers_static_hot_render_continuation() {
-    async fn main_page() -> cheers::prelude::AsyncLazy<impl AsyncRender> {
-        html! {
-            Base {
-                article {
-                    @async {
-                        @let _data = async { String::from("loaded") }.await;
-                        div { "Ready!" }
-                    } @else {
-                        div { "Wait for it..." }
-                    }
-                }
-            }
+    let router = cheers::subsecond::router("hi", app).expect("app should build");
+    let get = |uri| {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .body(Body::empty())
+            .expect("request should build");
+        let router = router.clone();
+        async move {
+            router
+                .oneshot(request)
+                .await
+                .expect("router should respond")
         }
-    }
-
-    let mut result = main_page()
-        .await
-        .into_response()
-        .into_body()
-        .into_data_stream();
-    let got = next_axum_chunk(&mut result).await;
-    let key = got
-        .split("data-cheers-async-root=\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("async fallback should contain a hot async root key")
-        .to_owned();
-    assert!(got.contains("Wait for it..."), "{got}");
-
-    let got = next_axum_chunk(&mut result).await;
-    assert!(got.contains("<div>Ready!</div>"), "{got}");
-
-    let islands = cheers::__internal::async_islands::render(std::slice::from_ref(&key));
-    assert_eq!(islands.len(), 1);
-    assert_eq!(islands[0].0, key);
-    assert_eq!(islands[0].1, "<div>Ready!</div>");
-}
-
-#[cfg(all(debug_assertions, feature = "subsecond"))]
-#[tokio::test]
-async fn async_block_with_dynamic_control_flow_does_not_register_hot_render_continuation() {
-    async fn main_page() -> cheers::prelude::AsyncLazy<impl AsyncRender> {
-        html! {
-            Base {
-                article {
-                    @async {
-                        @let _data = async { String::from("loaded") }.await;
-                        @for label in ["Ready!", "Really ready!"].iter() {
-                            div { (label) }
-                        }
-                    } @else {
-                        div { "Wait for it..." }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut result = main_page()
-        .await
-        .into_response()
-        .into_body()
-        .into_data_stream();
-    let got = next_axum_chunk(&mut result).await;
-    let key = got
-        .split("data-cheers-async-root=\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("async fallback should contain a hot async root key")
-        .to_owned();
-    assert!(got.contains("Wait for it..."), "{got}");
-
-    let got = next_axum_chunk(&mut result).await;
-    assert!(got.contains("<div>Ready!</div>"), "{got}");
-    assert!(got.contains("<div>Really ready!</div>"), "{got}");
-
-    let islands = cheers::__internal::async_islands::render(std::slice::from_ref(&key));
-    assert!(
-        islands.is_empty(),
-        "dynamic async render bodies should not be treated as syntactically static hot islands"
+    };
+    assert_eq!(read_axum_body(get("/greet").await).await, "hi");
+    assert_eq!(get("/missing").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        cheers::subsecond::router("", app).err(),
+        Some("no greeting")
     );
 }
 
-#[cfg(all(debug_assertions, feature = "subsecond"))]
 #[tokio::test]
-async fn async_block_with_outer_capture_does_not_register_hot_render_continuation() {
-    async fn main_page() -> cheers::prelude::AsyncLazy<impl AsyncRender> {
-        let title = String::from("Title: ");
-
+async fn async_block_can_use_a_variable_named_buffer() {
+    async fn page() -> cheers::prelude::AsyncLazy<impl AsyncRender> {
+        let buffer = String::from("ledger");
         html! {
-            Base {
-                article {
-                    @async {
-                        @let data = async { String::from("Here!") }.await;
-                        div { (title.as_str()) (data.as_str()) }
-                    } @else {
-                        div { "Wait for it..." }
-                    }
+            div {
+                @async {
+                    @let words = async { buffer.len() }.await;
+                    @let buffer = "vault";
+                    p { (words) " " (buffer) }
+                } @else {
+                    p { "Loading" }
                 }
             }
         }
     }
 
-    let mut result = main_page()
-        .await
-        .into_response()
-        .into_body()
-        .into_data_stream();
-    let got = next_axum_chunk(&mut result).await;
-    let key = got
-        .split("data-cheers-async-root=\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("async fallback should contain a hot async root key")
-        .to_owned();
-
-    let got = next_axum_chunk(&mut result).await;
-    assert!(got.contains("<div>Title: Here!</div>"), "{got}");
-
-    let islands = cheers::__internal::async_islands::render(std::slice::from_ref(&key));
-    assert!(
-        islands.is_empty(),
-        "async blocks that capture outer locals should not register hot render continuations"
-    );
+    let body = read_axum_body(page().await.into_response()).await;
+    assert!(body.contains("<p>6 vault</p>"), "{body}");
 }
 
 #[derive(Cheers)]

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{OnceLock, mpsc::Receiver},
@@ -7,16 +7,16 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Router,
     body::Body,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use notify::{RecommendedWatcher, Watcher};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::assets::{AssetFile, asset_files};
@@ -27,27 +27,12 @@ static LIVE_RELOAD_TX: OnceLock<broadcast::Sender<LiveReloadMessage>> = OnceLock
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum LiveReloadMessage {
     Reload,
+    #[cfg(feature = "subsecond")]
     PatchApplied,
     /// The versions of assets by URL, for pages to compare with the ones they loaded.
     Assets {
         versions: BTreeMap<String, String>,
     },
-}
-
-#[derive(Debug, Deserialize)]
-struct AsyncIslandRenderRequest {
-    keys: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct AsyncIslandRenderResponse {
-    islands: Vec<AsyncIslandRenderItem>,
-}
-
-#[derive(Debug, Serialize)]
-struct AsyncIslandRenderItem {
-    key: String,
-    html: String,
 }
 
 fn hot_reload_tx() -> &'static broadcast::Sender<LiveReloadMessage> {
@@ -57,7 +42,9 @@ fn hot_reload_tx() -> &'static broadcast::Sender<LiveReloadMessage> {
     })
 }
 
+#[cfg(feature = "subsecond")]
 fn notify_patch_applied() {
+    super::assets::record_sprite_count();
     let _ = hot_reload_tx().send(LiveReloadMessage::PatchApplied);
 }
 
@@ -221,8 +208,13 @@ pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    if crate::subsecond::enabled() {
-        ensure_subsecond_bridge();
+    #[cfg(feature = "subsecond")]
+    {
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| {
+            super::assets::record_sprite_count();
+            crate::subsecond::hot::connect(notify_patch_applied);
+        });
     }
 
     // Started lazily so a process that never renders the live-reload script never walks the
@@ -236,26 +228,9 @@ where
         async move { ws.on_upgrade(move |socket| handle_socket(socket, rx)) }
     };
 
-    let router = Router::new().route("/live-reload", get(handler));
-
-    let router = if crate::subsecond::enabled() {
-        router.route("/async-islands/render", post(render_async_islands))
-    } else {
-        router
-    };
-
-    router.layer(axum::middleware::from_fn(require_local_debug_host))
-}
-
-async fn render_async_islands(
-    Json(request): Json<AsyncIslandRenderRequest>,
-) -> Json<AsyncIslandRenderResponse> {
-    let islands = crate::__internal::async_islands::render(&request.keys)
-        .into_iter()
-        .map(|(key, html)| AsyncIslandRenderItem { key, html })
-        .collect();
-
-    Json(AsyncIslandRenderResponse { islands })
+    Router::new()
+        .route("/live-reload", get(handler))
+        .layer(axum::middleware::from_fn(require_local_debug_host))
 }
 
 fn current_assets() -> LiveReloadMessage {
@@ -271,24 +246,24 @@ fn current_assets() -> LiveReloadMessage {
 /// When a file was modified and its size.
 type Stamp = (SystemTime, u64);
 
+#[derive(Default)]
 struct PolledAsset {
-    file: AssetFile,
     seen: Option<Stamp>,
     announced: Option<Stamp>,
 }
 
 impl PolledAsset {
-    /// Returns a changed asset once its file has stayed the same for two calls, because it may
-    /// still be being written on the first.
-    fn poll(&mut self) -> Option<(String, String)> {
-        let metadata = self.file.metadata().ok()?;
+    /// Returns the version of a changed asset once its file has stayed the same for two calls,
+    /// because it may still be being written on the first.
+    fn poll(&mut self, file: &AssetFile) -> Option<String> {
+        let metadata = file.metadata().ok()?;
         let stamp = Some((metadata.modified().ok()?, metadata.len()));
         if std::mem::replace(&mut self.seen, stamp) != stamp || self.announced == stamp {
             return None;
         }
-        let version = self.file.version()?;
+        let version = file.version()?;
         self.announced = stamp;
-        Some((self.file.url.clone(), version))
+        Some(version)
     }
 }
 
@@ -299,26 +274,21 @@ fn spawn_asset_poller() {
 
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
-        let mut assets: Vec<_> = asset_files()
-            .into_iter()
-            .map(|file| PolledAsset {
-                file,
-                seen: None,
-                announced: None,
-            })
-            .collect();
-        if assets.is_empty() {
-            return;
-        }
-
-        std::thread::spawn(move || {
+        std::thread::spawn(|| {
+            let mut assets: HashMap<String, PolledAsset> = HashMap::new();
             loop {
                 std::thread::sleep(INTERVAL);
                 if hot_reload_tx().receiver_count() == 0 {
                     continue;
                 }
-                let versions: BTreeMap<_, _> =
-                    assets.iter_mut().filter_map(PolledAsset::poll).collect();
+                // Listed every time, because hot patches register more.
+                let versions: BTreeMap<_, _> = asset_files()
+                    .into_iter()
+                    .filter_map(|file| {
+                        let version = assets.entry(file.url.clone()).or_default().poll(&file)?;
+                        Some((file.url, version))
+                    })
+                    .collect();
                 if !versions.is_empty() {
                     let _ = hot_reload_tx().send(LiveReloadMessage::Assets { versions });
                 }
@@ -390,17 +360,6 @@ fn spawn_reload_watcher() {
                 }
             }
         });
-    });
-}
-
-fn ensure_subsecond_bridge() {
-    use std::sync::{Arc, Once};
-
-    static START: Once = Once::new();
-    START.call_once(|| {
-        // Register before connecting so a fast initial patch cannot be missed.
-        crate::subsecond::register_handler(Arc::new(notify_patch_applied));
-        crate::subsecond::connect();
     });
 }
 

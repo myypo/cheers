@@ -1,9 +1,11 @@
+#[cfg(feature = "subsecond")]
+use std::collections::HashMap;
 #[cfg(debug_assertions)]
 use std::path::{Path, PathBuf};
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use axum::{
@@ -137,6 +139,27 @@ fn datastar_modules(track: Option<&TrackConfig>) -> Result<Vec<bundle::VirtualMo
     Ok(modules)
 }
 
+/// Bundles the runtime, or returns the last bundle if it was made of the same modules: hot patches
+/// create the router again.
+fn runtime_bundle(modules: Vec<bundle::VirtualModule>) -> Result<String, Error> {
+    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+    let hash = runtime_hash(&modules, bundle::DATASTAR_MODULES);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, bundle)) = last.as_ref().filter(|(last, _)| *last == hash) {
+        return Ok(bundle.clone());
+    }
+
+    let bundle = bundle::bundle(
+        RUNTIME_ENTRY_MODULE,
+        modules,
+        bundle::BundleOptions::runtime(),
+    )
+    .map_err(|e| Error::Bundling(format!("bundle javascript: {e}")))?;
+    *last = Some((hash, bundle.clone()));
+    Ok(bundle)
+}
+
 pub fn assets_router<S>(track: Option<&TrackConfig>) -> Result<Router<S>, Error>
 where
     S: Clone + Send + Sync + 'static,
@@ -153,12 +176,7 @@ where
     let datastar_modules = datastar_modules(track)?;
 
     let js_path = make_js_path(&datastar_modules);
-    let bundle = bundle::bundle(
-        RUNTIME_ENTRY_MODULE,
-        datastar_modules,
-        bundle::BundleOptions::runtime(),
-    )
-    .map_err(|e| Error::Bundling(format!("bundle javascript: {e}")))?;
+    let bundle = runtime_bundle(datastar_modules)?;
     set_static_path(&JS_PATH, &js_path, "JS_PATH")?;
 
     let mut router = Router::new().route(&js_path, fixed_asset("text/javascript", bundle)?);
@@ -310,7 +328,12 @@ pub(super) fn asset_files() -> Vec<AssetFile> {
             location: it.location,
             file: it.js_file,
         });
-    stylesheets.chain(scripts).collect()
+    // Hot patches register the assets of the crate again.
+    let mut urls = HashSet::new();
+    stylesheets
+        .chain(scripts)
+        .filter(|file| urls.insert(file.url.clone()))
+        .collect()
 }
 
 /// Identifies the current contents of an asset, or `None` if it cannot be read.
@@ -564,6 +587,40 @@ fn registered_asset_file_path(location: AssetSourceLocation, asset_file: &str) -
         .unwrap_or(workspace_candidate)
 }
 
+/// How many sprites were registered when the app started and after each hot patch, which registers
+/// the sprites of the patched crate again.
+#[cfg(feature = "subsecond")]
+static SPRITE_COUNTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+#[cfg(all(feature = "subsecond", debug_assertions))]
+pub(super) fn record_sprite_count() {
+    SPRITE_COUNTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(inventory::iter::<SvgSpriteRegistration>.into_iter().count());
+}
+
+/// Keeps the registrations of each crate from the newest patch that has any of it.
+/// `registrations` starts with the newest one.
+#[cfg(feature = "subsecond")]
+fn newest_per_crate<T>(
+    registrations: Vec<T>,
+    crate_dir: impl Fn(&T) -> &'static str,
+    counts: &[usize],
+) -> Vec<T> {
+    let total = registrations.len();
+    let mut newest = HashMap::new();
+    registrations
+        .into_iter()
+        .enumerate()
+        .filter_map(|(age, registration)| {
+            let patch = counts.partition_point(|count| *count < total - age);
+            (*newest.entry(crate_dir(&registration)).or_insert(patch) == patch)
+                .then_some(registration)
+        })
+        .collect()
+}
+
 impl SvgSpriteBundler {
     fn has_registrations(&self) -> bool {
         inventory::iter::<SvgSpriteRegistration>
@@ -576,6 +633,16 @@ impl SvgSpriteBundler {
         let mut registrations = inventory::iter::<SvgSpriteRegistration>
             .into_iter()
             .collect::<Vec<_>>();
+
+        #[cfg(feature = "subsecond")]
+        {
+            let counts = SPRITE_COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+            registrations = newest_per_crate(
+                registrations,
+                |registration| registration.location.manifest_dir,
+                &counts,
+            );
+        }
 
         registrations.sort_by_key(|registration| {
             (
@@ -1207,5 +1274,25 @@ mod tests {
     fn minifies_css_in_release_builds() {
         let result = make_stylesheet("body { color: black; }").unwrap();
         assert_eq!(result, "body{color:#000}");
+    }
+
+    #[cfg(feature = "subsecond")]
+    #[test]
+    fn hot_patches_replace_the_sprites_of_their_crate() {
+        let newest = |registrations: &[(&'static str, u8)], counts: &[usize]| {
+            newest_per_crate(registrations.to_vec(), |it| it.0, counts)
+        };
+
+        // Newest first: `app` was patched twice, `lib` never.
+        let registrations = [("app", 3), ("app", 2), ("lib", 1), ("app", 0)];
+        assert_eq!(newest(&registrations, &[2, 3, 4]), [("app", 3), ("lib", 1)]);
+        // The newest patch is loaded but not recorded yet.
+        assert_eq!(newest(&registrations, &[2, 3]), [("app", 3), ("lib", 1)]);
+        // Two sprites of one build are both kept, so that they are reported.
+        assert_eq!(newest(&registrations[2..], &[2]), registrations[2..]);
+        assert_eq!(
+            newest(&[("app", 1), ("app", 0)], &[2]),
+            [("app", 1), ("app", 0)]
+        );
     }
 }

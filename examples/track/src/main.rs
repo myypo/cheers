@@ -58,19 +58,23 @@ async fn record_in_ledger(track: TrackRequest<GuildLedgerPayload>) -> StatusCode
     StatusCode::ACCEPTED
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn app(ctx: Ctx) -> Result<Router, cheers::router::Error> {
     let track_config = TrackConfig::new("/_track")
         .service("guild-ledger")
         .release("0.1.0");
 
-    let app = cheers::router::new(
+    let router = cheers::router::new(
         Router::new()
             .route("/", get(guild_hall))
             .route("/_track", post(record_in_ledger)),
         cheers::router::Config::default().track(track_config),
-    )?
-    .with_state(Ctx);
+    )?;
+    Ok(router.with_state(ctx))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = cheers::subsecond::router(Ctx, app)?;
 
     println!("Listening on http://127.0.0.1:8080");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
