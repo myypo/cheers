@@ -2,6 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Error, FnArg, GenericArgument, Ident, LitStr, Pat, PatType, PathArguments, Signature, Type,
+    ext::IdentExt,
     parse::{Parse, ParseStream},
     parse_quote,
 };
@@ -209,7 +210,7 @@ fn extract_path(pt: &PatType, required: bool) -> Result<Vec<(Ident, Type)>, Erro
 }
 
 fn static_part_path_str(ident: &Ident) -> String {
-    format!("/cheers/actions/{ident}")
+    format!("/cheers/actions/{}", ident.unraw())
 }
 
 fn path_lit_str<'a>(ident: &'a Ident, args: impl IntoIterator<Item = &'a Ident>) -> LitStr {
@@ -217,7 +218,7 @@ fn path_lit_str<'a>(ident: &'a Ident, args: impl IntoIterator<Item = &'a Ident>)
     for ident in args.into_iter() {
         path_str.push('/');
         path_str.push('{');
-        path_str.push_str(&ident.to_string());
+        path_str.push_str(&ident.unraw().to_string());
         path_str.push('}');
     }
     LitStr::new(&path_str, ident.span())
@@ -228,7 +229,7 @@ pub fn generate(args: ActionArgs, item: &mut MaybeItemFn) -> Result<TokenStream,
 
     let vis = &item.vis;
     let ident = &item.sig.ident;
-    let name = item.sig.ident.to_string();
+    let name = item.sig.ident.unraw().to_string();
     let struct_name = {
         let mut s = to_pascal_case(&name);
         s.push_str("Action");

@@ -1,8 +1,9 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     Attribute, Error, Field, Generics, Ident, ItemStruct, LitStr, Meta, Path, Token, Type,
     Visibility,
+    ext::IdentExt,
     parse::{Parse, ParseStream, Parser},
     parse_quote, parse2,
     spanned::Spanned,
@@ -84,10 +85,7 @@ impl Parse for FormArgs {
 }
 
 fn new_form_names_field_ident(ident: &Ident) -> Ident {
-    let mut s = String::from("form_");
-    s.push_str(&ident.to_string());
-
-    Ident::new(&s, ident.span())
+    format_ident!("form_{}", ident)
 }
 
 impl FormNameEntry {
@@ -341,7 +339,7 @@ fn process_form_outer_attrs(
             ty: ty.clone(),
         });
 
-        let field_name = LitStr::new(&ident.to_string(), ident.span());
+        let field_name = LitStr::new(&ident.unraw().to_string(), ident.span());
         let ident = new_form_names_field_ident(&args.name);
         form_name_entries.push(FormNameEntry::Simple { ident, field_name });
     }
@@ -452,7 +450,7 @@ fn process_form_inner_fields(
                 ty: ty.clone(),
             });
 
-            let field_name_lit = LitStr::new(&field_ident.to_string(), field_ident.span());
+            let field_name_lit = LitStr::new(&field_ident.unraw().to_string(), field_ident.span());
             form_name_entries.push(FormNameEntry::Simple {
                 ident: f.form_ident.clone(),
                 field_name: field_name_lit,
