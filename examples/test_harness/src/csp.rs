@@ -1,10 +1,10 @@
-//! Pages under the policy of `Csp::strict`.
+//! Pages under the policy of `Csp::strict`, alone and with Trusted Types.
 
 use std::time::Duration;
 
 use axum::{
     Router,
-    http::StatusCode,
+    http::{StatusCode, header::CONTENT_TYPE},
     routing::{get, post},
 };
 use cheers::{
@@ -45,6 +45,13 @@ impl Render for Greeting<'_> {
 async fn greet() -> EventBatch {
     EventBatch::new()
         .with(PatchElements::new().element(Greeting { text: "Hello" }))
+        .with(PatchElements::new().element(html! {
+            div id="patched" {
+                iframe title="Frame" srcdoc="new" {}
+                script { "window.inlineRuns = (window.inlineRuns ?? 0) + 1;" }
+                script src="/added.js" {}
+            }
+        }))
         .with(ExecuteScript::new(js_script! {
             "document.body.dataset.executed = 'yes';"
         }))
@@ -59,7 +66,7 @@ async fn load(text: &'static str) -> &'static str {
     text
 }
 
-fn app() -> Router {
+fn app(csp: Csp) -> Router {
     let page = || async {
         html! {
             Doctype;
@@ -77,6 +84,9 @@ fn app() -> Router {
                     Scripts;
                 }
                 body {
+                    div id="patched" {
+                        iframe title="Frame" srcdoc="old" {}
+                    }
                     button type="button" !on:click((TrackAction(serde_json::json!({ "id": 7 })))) {
                         "Track"
                     }
@@ -99,10 +109,19 @@ fn app() -> Router {
     cheers::router::new(
         Router::new()
             .route("/", get(page))
+            .route(
+                "/added.js",
+                get(|| async {
+                    (
+                        [(CONTENT_TYPE, "text/javascript")],
+                        "document.body.dataset.inlineRuns = window.inlineRuns;",
+                    )
+                }),
+            )
             .route("/_track", post(async || StatusCode::ACCEPTED))
             .action::<GreetAction>(),
         cheers::router::Config::default()
-            .csp(Csp::strict())
+            .csp(csp)
             .track(TrackConfig::new("/_track")),
     )
     .expect("router should build")
@@ -110,7 +129,19 @@ fn app() -> Router {
 
 #[tokio::test]
 async fn a_streamed_page_works_without_eval_and_blocks_scripts_without_the_nonce() {
-    cheers::test::App::new(app())
+    page_works_and_blocks_scripts(Csp::strict(), "script-src").await;
+}
+
+#[tokio::test]
+async fn a_streamed_page_works_with_trusted_types() {
+    let csp = Csp::strict()
+        .directive("require-trusted-types-for", "'script'")
+        .directive("trusted-types", "datastar");
+    page_works_and_blocks_scripts(csp, "require-trusted-types-for").await;
+}
+
+async fn page_works_and_blocks_scripts(csp: Csp, eval_blocked_by: &'static str) {
+    cheers::test::App::new(app(csp))
         .await
         .expect("start the app")
         .run(|app| async move {
@@ -126,6 +157,12 @@ async fn a_streamed_page_works_without_eval_and_blocks_scripts_without_the_nonce
             greet.click().await?;
             app.query(By::XPath("//p[.='Hello']")).first().await?;
             app.query(By::Css("body[data-executed]")).first().await?;
+            app.query(By::Css("#patched iframe[srcdoc='new']"))
+                .first()
+                .await?;
+            app.query(By::Css("body[data-inline-runs='1']"))
+                .first()
+                .await?;
 
             let track = app.query(By::XPath("//button[.='Track']")).first().await?;
             track.click().await?;
@@ -159,7 +196,7 @@ async fn a_streamed_page_works_without_eval_and_blocks_scripts_without_the_nonce
             assert_eq!(
                 violations,
                 [
-                    "script-src",
+                    eval_blocked_by,
                     "script-src-elem",
                     "script-src-attr",
                     "script-src-attr"

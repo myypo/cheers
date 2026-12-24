@@ -221,6 +221,40 @@ async fn rename() -> PatchElements {
 }
 
 #[derive(Cheers)]
+#[id]
+struct Refreshed<'a> {
+    text: &'a str,
+}
+
+impl Render for Refreshed<'_> {
+    fn render_to(&self, buffer: &mut Buffer<Element>) {
+        let RefreshedIds { id } = self.ids();
+        html! {
+            section id=id {
+                div {
+                    template { (self.text) }
+                }
+                @if self.text == "new" {
+                    div {
+                        script {
+                            "window.runs = (window.runs ?? 0) + 1;"
+                            "window.sawNextElement = document.querySelector('output') !== null;"
+                        }
+                        output { "Refreshed" }
+                    }
+                }
+            }
+        }
+        .render_to(buffer);
+    }
+}
+
+#[action(POST)]
+async fn refresh() -> PatchElements {
+    PatchElements::new().element(Refreshed { text: "new" })
+}
+
+#[derive(Cheers)]
 struct Counters;
 
 impl Render for Counters {
@@ -361,6 +395,17 @@ fn app(ctx: Ctx) -> Router {
                 }),
             )
             .route(
+                "/refresh",
+                get(|| async {
+                    html! {
+                        Page {
+                            button type="button" !on:click(RefreshAction) { "Refresh" }
+                            Refreshed text="old";
+                        }
+                    }
+                }),
+            )
+            .route(
                 "/counters",
                 get(|| async {
                     html! {
@@ -433,6 +478,7 @@ fn app(ctx: Ctx) -> Router {
                     }
                 }),
             )
+            .action::<RefreshAction>()
             .action::<UnstableAction>()
             .action::<SignUpAction>()
             .action::<DropConnectionAction>()
@@ -597,6 +643,31 @@ async fn a_form_with_a_field_named_id_is_patched() {
         })
         .await
         .expect("patch the form");
+}
+
+#[tokio::test]
+async fn a_patch_runs_its_new_scripts_once_and_updates_templates() {
+    cheers::test::App::new(app(Ctx::new()))
+        .await
+        .expect("start the app")
+        .run(|app| async move {
+            app.goto(app.url("/refresh")).await?;
+            for _ in 0..2 {
+                click(&app, "Refresh").await?;
+                wait_for_output(&app, "Refreshed").await?;
+            }
+            assert!(is_true(&app, "window.runs === 1 && window.sawNextElement").await?);
+            assert!(
+                is_true(
+                    &app,
+                    "document.querySelector('template').innerHTML === 'new'"
+                )
+                .await?
+            );
+            Ok(())
+        })
+        .await
+        .expect("refresh the section");
 }
 
 #[tokio::test]

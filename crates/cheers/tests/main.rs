@@ -333,7 +333,7 @@ async fn js_bundle_omits_track_runtime_without_tracking_config() {
 
     assert!(body.contains("__ssrStream"));
     assert_eq!(
-        body.contains("__cheersSettleSsrStreams"),
+        body.contains("__cheersParseDocument"),
         cheers::subsecond::enabled()
     );
     assert!(!body.contains("/_track"));

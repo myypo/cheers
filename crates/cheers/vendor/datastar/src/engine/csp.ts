@@ -19,7 +19,27 @@ if (cspEnabled) {
   policy = (window as any).trustedTypes?.createPolicy('datastar', {
     createHTML: (html: string) => html,
     createScript: (script: string) => script,
+    createScriptURL: (url: string) => url,
   })
+}
+
+// Cheers: sets an attribute the server sent, which Trusted Types may guard, such as `srcdoc`.
+export const setAttribute = (
+  el: Element,
+  name: string,
+  value: string,
+): void => {
+  const type: string | null | undefined =
+    policy &&
+    (window as any).trustedTypes.getAttributeType(
+      el.localName,
+      name,
+      el.namespaceURI,
+    )
+  el.setAttribute(
+    name,
+    type ? policy[type.replace('Trusted', 'create')](value) : value,
+  )
 }
 
 export const prepareScript = (

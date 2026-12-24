@@ -8,7 +8,7 @@ import {
   DOCUMENT,
   HTMLInput,
 } from '@engine/consts'
-import { prepareScript } from '@engine/csp'
+import { prepareScript, setAttribute } from '@engine/csp'
 import { filtered, startPeeking, stopPeeking } from '@engine/signals'
 import type {
   DatastarFetchEvent,
@@ -671,7 +671,7 @@ const fetchEventSource = (
             for (const [name, value] of Object.entries(
               JSON.parse(scriptAttributesHeader),
             )) {
-              script.setAttribute(name, value as string)
+              setAttribute(script, name, value as string)
             }
           }
           const content = await response.text()

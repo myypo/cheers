@@ -19,6 +19,20 @@
 //! way. Scripts that arrive in patches or with
 //! [`ExecuteScript`](crate::events::ExecuteScript) run with the nonce of the page.
 //!
+//! # Trusted Types
+//!
+//! To also block strings that scripts turn into HTML or code, turn on [Trusted Types] and allow
+//! the policy of Datastar, which it applies to patches and expressions. `data-attr` still can't set
+//! attributes such as `srcdoc`.
+//!
+//! ```
+//! use cheers::csp::Csp;
+//!
+//! let csp = Csp::strict()
+//!     .directive("require-trusted-types-for", "'script'")
+//!     .directive("trusted-types", "datastar");
+//! ```
+//!
 //! # Limitations
 //!
 //! - The policy covers what is passed to [`router::new`](crate::router::new). See [`protect`] for
@@ -34,6 +48,7 @@
 //! - An expression with a syntax error is reported as blocked by the policy. The browser logs the
 //!   syntax error too.
 //!
+//! [Trusted Types]: https://developer.mozilla.org/en-US/docs/Web/API/Trusted_Types_API
 //! [Content Security Policy]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
 
 use std::{fmt::Write as _, sync::Arc};
