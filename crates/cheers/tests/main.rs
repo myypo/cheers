@@ -3797,6 +3797,36 @@ fn signal_named_like_a_constant_in_scope_deserializes() {
 }
 
 #[test]
+fn raw_signal_names_drop_their_prefix() {
+    #[derive(Cheers)]
+    #[signal(global, r#type: String)]
+    #[signal(r#match: bool)]
+    struct Filter;
+
+    assert_eq!(
+        html! { p !text((Filter::signal_type())) {} }
+            .render()
+            .as_inner(),
+        r#"<p data-text="$filter['type']"></p>"#
+    );
+    assert_eq!(
+        html! { p !text((Filter::signal_match())) {} }
+            .render()
+            .as_inner(),
+        r#"<p data-text="$_filter['match']"></p>"#
+    );
+
+    let json = r#"{"filter":{"type":"dwarf"}}"#;
+    let got: FilterSignalsJson =
+        serde_json::from_str(json).expect("signals JSON should deserialize");
+    assert_eq!(got.filter.r#type, "dwarf");
+    assert_eq!(
+        serde_json::to_string(&got).expect("signals JSON should serialize"),
+        json
+    );
+}
+
+#[test]
 fn signals_beyond_the_forwarded_field_limit_round_trip() {
     #[derive(Cheers)]
     #[signal(global, s01: u8)]
@@ -4623,6 +4653,35 @@ fn form_without_field() {
 }
 
 #[test]
+fn raw_form_names_drop_their_prefix() {
+    #[derive(Cheers)]
+    #[form(r#type: String)]
+    struct Filter {
+        #[form]
+        #[expect(dead_code)]
+        r#match: String,
+    }
+
+    let FilterFormNames {
+        form_type,
+        form_match,
+    } = Filter {
+        r#match: String::new(),
+    }
+    .form_names();
+    assert_eq!(
+        html! { input name=form_type; input name=form_match; }
+            .render()
+            .as_inner(),
+        r#"<input name="type"><input name="match">"#
+    );
+
+    let got: FilterForm =
+        serde_json::from_str(r#"{ "type": "a", "match": "b" }"#).expect("form should deserialize");
+    assert_eq!((got.r#type.as_str(), got.r#match.as_str()), ("a", "b"));
+}
+
+#[test]
 #[allow(dead_code)]
 fn form_names_remains_const_without_flatten() {
     #[derive(Cheers)]
@@ -4838,6 +4897,15 @@ fn action_def_path_and_method() {
 
     assert_eq!(DoStuffAction::PATH, "/cheers/actions/do_stuff/{name}");
     assert_eq!(DoStuffAction::METHOD, axum::http::Method::POST);
+}
+
+#[test]
+fn raw_action_names_drop_their_prefix() {
+    #[action(POST)]
+    #[expect(unused_variables)]
+    async fn r#move(Path(r#type): Path<String>) {}
+
+    assert_eq!(MoveAction::PATH, "/cheers/actions/move/{type}");
 }
 
 #[test]

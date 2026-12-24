@@ -99,7 +99,7 @@ struct SignalSpec {
 }
 
 fn signal_method_ident(name: &Ident) -> Ident {
-    Ident::new(&format!("signal_{}", name), name.span())
+    format_ident!("signal_{}", name)
 }
 
 fn validate_signal_path_segment(segment: &str, span: impl ToTokens) -> Result<(), Error> {
@@ -253,7 +253,7 @@ pub(crate) fn generate_signal_impl(
     }
 
     for spec in &specs {
-        validate_signal_path_segment(&spec.name.to_string(), &spec.name)?;
+        validate_signal_path_segment(&spec.name.unraw().to_string(), &spec.name)?;
     }
     if specs.iter().any(|spec| spec.scope == SignalScope::Global) {
         validate_signal_path_segment(&struct_snake_case, &item.ident)?;
@@ -264,7 +264,7 @@ pub(crate) fn generate_signal_impl(
 
     let mut seen_signal_names = BTreeSet::new();
     for spec in &specs {
-        let signal_name = spec.name.to_string();
+        let signal_name = spec.name.unraw().to_string();
         if !seen_signal_names.insert(signal_name) {
             return Err(Error::new_spanned(
                 &spec.name,
@@ -290,7 +290,7 @@ pub(crate) fn generate_signal_impl(
     let mut signal_json_scope_fields = Vec::new();
 
     for spec in &specs {
-        let signal_name = spec.name.to_string();
+        let signal_name = spec.name.unraw().to_string();
         let method_ident = signal_method_ident(&spec.name);
         let leaf_ty = to_owned_type(&spec.leaf_ty);
         let signal_ty: Type = parse_quote! { ::cheers::prelude::Signal::<#leaf_ty> };
