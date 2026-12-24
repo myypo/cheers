@@ -213,14 +213,10 @@ fn static_part_path_str(ident: &Ident) -> String {
     format!("/cheers/actions/{}", ident.unraw())
 }
 
-/// Precedes every argument in an action's path: browsers resolve a segment that is only `.` or
-/// `..`, percent-encoded or not, which would send the request to another action.
-const PATH_ARG_PREFIX: &str = "/~";
-
 fn path_lit_str<'a>(ident: &'a Ident, args: impl IntoIterator<Item = &'a Ident>) -> LitStr {
     let mut path_str = static_part_path_str(ident);
     for ident in args.into_iter() {
-        path_str.push_str(PATH_ARG_PREFIX);
+        path_str.push('/');
         path_str.push('{');
         path_str.push_str(&ident.unraw().to_string());
         path_str.push('}');
@@ -257,7 +253,7 @@ pub fn generate(args: ActionArgs, item: &mut MaybeItemFn) -> Result<TokenStream,
         .iter()
         .map(|(i, _)| {
             quote! {
-                __cheers_action_path.push_str(#PATH_ARG_PREFIX);
+                __cheers_action_path.push('/');
                 ::cheers::__internal::__push_url_path_segment(&mut __cheers_action_path, &self.#i);
             }
         })
@@ -312,6 +308,16 @@ pub fn generate(args: ActionArgs, item: &mut MaybeItemFn) -> Result<TokenStream,
     let method = quote! { ::cheers::__internal::axum::http::Method::#method_ident };
     let action_route = quote! {
         ::cheers::__internal::axum::routing::on(#method.try_into().expect("turn method to method filter for action"), #ident)
+    };
+    let action_route = if field_args.path.is_empty() {
+        action_route
+    } else {
+        let args = field_args.path.len();
+        quote! {
+            #action_route.route_layer(::cheers::__internal::axum::middleware::from_fn(
+                ::cheers::__internal::__unescape_action_path::<#args>,
+            ))
+        }
     };
     let action_route = if matches!(method_string.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
         quote! {

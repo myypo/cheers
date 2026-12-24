@@ -4088,7 +4088,7 @@ fn action_with_plain_path() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/~Bob')"#
+        r#"@post('/cheers/actions/do_stuff/Bob')"#
     );
 }
 
@@ -4233,7 +4233,7 @@ fn action_registration_supports_generic_state() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/~Bob')"#
+        r#"@post('/cheers/actions/do_stuff/Bob')"#
     );
 }
 
@@ -4250,12 +4250,12 @@ fn action_path_segments_are_escaped_for_js_attributes() {
 
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/~O%27Reilly%20%26%20%3Cfriends%3E%20%22x%22')"#
+        r#"@post('/cheers/actions/do_stuff/O~27Reilly~20~26~20~3Cfriends~3E~20~22x~22')"#
     );
 }
 
 #[test]
-fn action_path_segments_are_percent_encoded_for_url_paths() {
+fn action_path_segments_are_escaped_for_url_paths() {
     #[action(POST)]
     #[expect(unused_variables)]
     async fn open_document(Path(slug): Path<String>) {}
@@ -4267,8 +4267,171 @@ fn action_path_segments_are_percent_encoded_for_url_paths() {
 
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/open_document/~a%2Fb%3Fdraft%3Dtrue%23frag')"#
+        r#"@post('/cheers/actions/open_document/a~2Fb~3Fdraft~3Dtrue~23frag')"#
     );
+}
+
+#[tokio::test]
+async fn action_path_arguments_reach_the_handler_unescaped() {
+    #[derive(Debug, Clone, serde::Deserialize)]
+    struct Slug(String);
+
+    impl std::fmt::Display for Slug {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    #[derive(Debug, Clone, serde::Deserialize)]
+    enum Kind {
+        #[serde(rename = "a/b")]
+        Slashed,
+    }
+
+    impl std::fmt::Display for Kind {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a/b")
+        }
+    }
+
+    #[action(GET)]
+    async fn describe(
+        State(greeting): State<&'static str>,
+        Path((slug, separator, kind, offset)): Path<(Slug, char, Kind, f64)>,
+        body: String,
+    ) -> String {
+        format!("{greeting} {slug:?} {separator:?} {kind:?} {offset} {body}")
+    }
+
+    #[action(GET)]
+    async fn echo(#[path] Path(value): Path<String>) -> String {
+        value
+    }
+
+    fn url(action: &impl Render<DatastarSource>) -> String {
+        let rendered = action.render().into_inner();
+        rendered
+            .strip_prefix("@get('")
+            .and_then(|url| url.strip_suffix("')"))
+            .expect("a plain GET action")
+            .to_owned()
+    }
+
+    let app = axum::Router::new()
+        .action::<DescribeAction>()
+        .action::<EchoAction>()
+        .with_state("hi");
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .body(Body::from("body"))
+                .expect("request should build");
+            let response = app.oneshot(request).await.expect("router should respond");
+            (response.status(), read_axum_body(response).await)
+        }
+    };
+
+    let describe = DescribeAction {
+        slug: Slug("../~".into()),
+        separator: '/',
+        kind: Kind::Slashed,
+        offset: -1.5,
+    };
+    assert_eq!(
+        get(url(&describe)).await,
+        (
+            StatusCode::OK,
+            r#"hi Slug("../~") '/' Slashed -1.5 body"#.into()
+        )
+    );
+
+    for value in ["", ".", "..", "~", "a/../../echo", "%2E%2E", "é ?#"] {
+        let action = EchoAction {
+            value: value.into(),
+        };
+        assert_eq!(get(url(&action)).await, (StatusCode::OK, value.into()));
+    }
+
+    let (status, body) = get("/cheers/actions/echo/a%20b".into()).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "a b"));
+    let (status, _) = get("/cheers/actions/echo/~zz".into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn action_extractors_agree_on_path_arguments() {
+    use axum::{
+        extract::{FromRequestParts, MatchedPath, OriginalUri, RawPathParams},
+        http::{Uri, request::Parts},
+    };
+
+    struct Parsed<T>(T);
+
+    impl<S: Send + Sync, T: std::str::FromStr> FromRequestParts<S> for Parsed<T> {
+        type Rejection = StatusCode;
+
+        async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, StatusCode> {
+            let Path(params) = Path::<Vec<(String, String)>>::from_request_parts(parts, state)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+            let (_, value) = params.last().ok_or(StatusCode::BAD_REQUEST)?;
+            value.parse().map(Self).map_err(|_| StatusCode::BAD_REQUEST)
+        }
+    }
+
+    #[action(GET)]
+    async fn open(
+        raw: RawPathParams,
+        matched: MatchedPath,
+        OriginalUri(original): OriginalUri,
+        uri: Uri,
+        #[path] Parsed(id): Parsed<String>,
+        #[cfg(any())] missing: Missing,
+    ) -> String {
+        let raw = raw
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>();
+        format!(
+            "{} {id} {} {original} {uri}",
+            raw.join(","),
+            matched.as_str()
+        )
+    }
+
+    #[action(GET)]
+    async fn typed(Path::<String>(slug): Path<String>) -> String {
+        slug
+    }
+
+    let app = axum::Router::new().nest(
+        "/{id}",
+        axum::Router::new()
+            .action::<OpenAction>()
+            .action::<TypedAction>(),
+    );
+    let (status, body) = read_response(app, "/~41/cheers/actions/open/bob~40x.com").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        "id=~41,id=bob@x.com bob@x.com /{id}/cheers/actions/open/{id} \
+         /~41/cheers/actions/open/bob~40x.com /cheers/actions/open/bob~40x.com"
+    );
+
+    let app = axum::Router::new().action::<TypedAction>();
+    let (status, body) = read_response(app, "/cheers/actions/typed/a~2Fb").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "a/b"));
+}
+
+async fn read_response(app: axum::Router, uri: &str) -> (StatusCode, String) {
+    let request = axum::http::Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("request should build");
+    let response = app.oneshot(request).await.expect("router should respond");
+    (response.status(), read_axum_body(response).await)
 }
 
 #[test]
@@ -4284,7 +4447,7 @@ fn action_with_tuple_path() {
     .render();
     assert_eq!(
         result.as_inner(),
-        r#"@post('/cheers/actions/do_stuff/~Bob/~42')"#
+        r#"@post('/cheers/actions/do_stuff/Bob/42')"#
     );
 }
 
@@ -4948,7 +5111,7 @@ fn action_def_path_and_method() {
     #[expect(unused_variables)]
     async fn do_stuff(Path(name): Path<String>) {}
 
-    assert_eq!(DoStuffAction::PATH, "/cheers/actions/do_stuff/~{name}");
+    assert_eq!(DoStuffAction::PATH, "/cheers/actions/do_stuff/{name}");
     assert_eq!(DoStuffAction::METHOD, axum::http::Method::POST);
 }
 
@@ -4958,7 +5121,7 @@ fn raw_action_names_drop_their_prefix() {
     #[expect(unused_variables)]
     async fn r#move(Path(r#type): Path<String>) {}
 
-    assert_eq!(MoveAction::PATH, "/cheers/actions/move/~{type}");
+    assert_eq!(MoveAction::PATH, "/cheers/actions/move/{type}");
 }
 
 #[test]
